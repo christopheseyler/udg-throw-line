@@ -68,7 +68,7 @@ class ServiceTest(TempDirTest):
     def test_start_uncalibrated(self):
         h = Harness(self)
         self.assertEqual(h.camera.state, "streaming")
-        self.assertEqual(h.cmd("ping"), "pong 0.1.0 api=1 laser=off camera=streaming calibrated=no watching=no")
+        self.assertEqual(h.cmd("ping"), "pong 0.2.0 api=1 laser=off camera=streaming calibrated=no watching=no")
         status = h.cmd("status")
         self.assertIn("calibrated=no", status)
         self.assertIn("state=unknown", status)
@@ -174,6 +174,17 @@ class ServiceTest(TempDirTest):
         cal.save(h.cfg.calibration_path)
         h2 = Harness(self)
         self.assertIn("calibrated=no", h2.cmd("status"))
+
+    def test_calibration_with_other_smoothing_is_not_used(self):
+        h = self.ready()
+        self.assertEqual(Calibration.load(h.cfg.calibration_path).smooth, 3)
+        h2 = Harness(self, smooth=1)
+        self.assertIn("calibrated=no", h2.cmd("status"))
+
+    def test_camera_command(self):
+        h = Harness(self)
+        self.assertEqual(h.cmd("camera fps=20 exposure=max gain=64"),
+                         "ok camera exposure=986 fps=20.0 gain=64")
 
     def test_failed_calibration(self):
         h = Harness(self, sim_intensity=0.01, sim_noise=0.0)

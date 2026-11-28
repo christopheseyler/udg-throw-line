@@ -52,6 +52,7 @@ class SimCamera:
         self._next = 0.0
         self._base = None
         self._line = []         # (t, u, v, element index, added value)
+        self._band = []         # element indexes near the line, for [simulate] floor_noise
 
     # --- camera interface ----------------------------------------------------
 
@@ -59,6 +60,8 @@ class SimCamera:
         if self._base is None:
             self._base = self._background()
             self._line = self._laser_pixels()
+            if self.cfg.sim_floor_noise > 0:
+                self._band = self._band_pixels()
 
     def open(self, now=0.0):
         self._prepare()
@@ -78,9 +81,15 @@ class SimCamera:
     def describe(self):
         return "sim:%s,%gfps" % (self.fmt.describe(), self.fps)
 
-    def set_controls(self, exposure=None, gain=None):
+    def set_controls(self, exposure=None, gain=None, fps=None):
+        # Only remembered (and fps applied to the frame clock): the scene
+        # does not depend on them. EXPOSURE_MAX reads as a nominal 986 lines,
+        # the OV5647's longest at 30 frames/s.
+        if fps is not None:
+            self.fps = fps
+            self.controls["fps"] = round(fps, 1)
         if exposure is not None:
-            self.controls["exposure"] = exposure
+            self.controls["exposure"] = 986 if exposure < 0 else exposure
         if gain is not None:
             self.controls["gain"] = gain
         return dict(self.controls)
@@ -170,11 +179,39 @@ class SimCamera:
                     pixels.append((t, u, v, fmt.index(u, v), int(peak * weight)))
         return pixels
 
+    def _band_pixels(self):
+        """Red photosites within 10 pixels of the line: where the detection
+        looks, so where sensor noise matters (noise over the whole frame
+        would cost a pure-Python loop over 77 000 pixels per frame)."""
+        fmt = self.fmt
+        indexes = set()
+        for t, u, v, index, value in self._line:
+            for k in range(-10, 11):
+                uu = math.floor(u + self._nu * k + 0.5)
+                vv = math.floor(v + self._nv * k + 0.5)
+                if 0 <= uu < fmt.red_width and 0 <= vv < fmt.red_height:
+                    indexes.add(fmt.index(uu, vv))
+        return sorted(indexes)
+
+    def _add_floor_noise(self, view):
+        top = self.fmt.max_value
+        amplitude = int(self.cfg.sim_floor_noise * top)
+        span = 2 * amplitude + 1
+        rng = self._rng
+        for index in self._band:
+            view[index] = min(top, max(0, view[index] + rng.next() % span - amplitude))
+
     def _render(self, now):
         data = bytearray(self._base)
         if not self.laser.lit:
+            if self._band:
+                view = memoryview(data).cast("H")
+                self._add_floor_noise(view)
+                view.release()
             return data
         view = memoryview(data).cast("H")
+        if self._band:
+            self._add_floor_noise(view)
         top = self.fmt.max_value
         amplitude = int(self.cfg.sim_noise * top)
         span = 2 * amplitude + 1

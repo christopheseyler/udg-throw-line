@@ -9,8 +9,11 @@ of the window, which cancels the ambient light).
 
 A foot that crosses the plane of the laser either hides the line at that
 place (shadow) or catches the beam higher up, where the camera sees it
-shifted sideways. Either way the sample is "broken": its contrast falls
-below `visibility` x reference, or its peak moves by more than `tolerance`.
+shifted sideways. Either way the line is no longer where it was: the peak
+is looked for within `tolerance` pixels of the reference offset, and the
+sample is "broken" when its contrast there falls below `visibility` x
+reference. Windows can be averaged with their neighbours along the line
+(`smooth`) to lift a dim line out of the sensor noise.
 A run of broken samples at least `min_width` of the line long is a crossing;
 more than `max_width` of the line broken at once is "blocked" (camera
 covered, laser fault, someone standing across the whole line).
@@ -22,6 +25,7 @@ for the ~150 samples of a 640x480 frame, so every frame can be checked.
 
 import math
 import operator
+from itertools import accumulate, repeat
 
 
 class GeometryError(ValueError):
@@ -78,38 +82,130 @@ class LineGeometry:
 
 
 class Probe:
-    """Compiled measure of a subset of samples."""
+    """Compiled measure of a subset of samples.
 
-    def __init__(self, geometry, ids):
+    With `smooth` > 1, the window of each sample is averaged with those of
+    its neighbours along the line (smooth // 2 on each side) before the peak
+    is searched. The line is straight and the windows parallel, so the laser
+    adds up at the same offset in every one of them while the sensor noise
+    averages out: the peak stands sqrt(smooth) times higher above the noise
+    (measured on the board with a 5 mW laser behind a band-pass filter:
+    contrast 2.1 (room lit) to 2.7 (dark) times the noise of a single
+    frame). Taking the maximum of a noisy window first and
+    averaging afterwards would not do it: the maximum picks the noise.
+
+    The cost is resolution along the line: a gap narrower than about half
+    the smoothing span no longer falls below `visibility`. With the default
+    3 samples of 2 pixels, a 2-sample gap (4 red pixels, under 1 % of a
+    full-width line) still does, and a foot spans several times that.
+
+    Every sample inside the image within reach takes part, whether it is
+    itself measured or not, so the profile of a sample is the same during
+    calibration (all samples measured) and detection (usable ones only).
+    """
+
+    def __init__(self, geometry, ids, smooth=1):
         self.ids = list(ids)
         if not self.ids:
             raise GeometryError("no sample to measure")
         self.search = geometry.search
-        self.width = 2 * geometry.search + 1
-        flat = []
+        self.width = w = 2 * geometry.search + 1
+        half = max(0, smooth // 2)
+        self.smooth = 2 * half + 1
+        self._smoothed = half > 0
+        if not self._smoothed:
+            flat = []
+            for i in self.ids:
+                flat.extend(geometry.windows[i])
+            self._getter = operator.itemgetter(*flat)
+            self._single = len(flat) == 1
+            return
+        members = sorted({j for i in self.ids for j in range(i - half, i + half + 1)
+                          if 0 <= j < geometry.n and geometry.inside[j]})
+        position = {j: p for p, j in enumerate(members)}
+        lo, hi = [], []
         for i in self.ids:
-            flat.extend(geometry.windows[i])
-        self._getter = operator.itemgetter(*flat)
-        self._single = len(flat) == 1
+            # members is sorted and holds every inside sample within reach:
+            # the neighbours of i are one contiguous slice of it.
+            near = [position[j] for j in range(i - half, i + half + 1) if j in position]
+            lo.append(near[0])
+            hi.append(near[-1] + 1)
+        self._counts = [b - a for a, b in zip(lo, hi)]
+        self._members = len(members)
+        # Offset-major: row k holds pixel k of every member window, so the
+        # running sums along the line are C-level calls per row.
+        self._getter = operator.itemgetter(*[geometry.windows[j][k] for k in range(w) for j in members])
+        self._lo = _picker(lo)
+        self._hi = _picker(hi)
 
-    def measure(self, view):
+    def measure(self, view, bounds=None):
         """Returns (offsets, contrasts), one per sample id: peak position
-        relative to the line (red-plane pixels) and peak - minimum."""
-        values = self._getter(view)
-        if self._single:
-            values = (values,)
-        w = self.width
-        s = self.search
+        relative to the line (red-plane pixels) and peak - median of the
+        window. The median is the floor around the line: it cancels the
+        ambient light, and unlike the minimum (first version) it is not
+        pulled down by sensor noise. With the minimum, a hidden line still
+        showed a "contrast" of a few noise deviations (darkest pixel to
+        brightest), close to that of a dim line: a foot went unseen in the
+        board-like simulation.
+
+        `bounds`: per sample, the (start, stop) slice of the window where
+        the peak is looked for; None = the whole window (calibration, which
+        does not know where the line is yet)."""
+        if self._smoothed:
+            values = self._getter(view)
+            m = self._members
+            lo, hi = self._lo, self._hi
+            sub = operator.sub
+            sums = []
+            for start in range(0, len(values), m):
+                acc = list(accumulate(values[start:start + m], initial=0))
+                sums.append(list(map(sub, hi(acc), lo(acc))))
+            profiles = zip(*sums)
+            counts = self._counts
+        else:
+            values = self._getter(view)
+            if self._single:
+                values = (values,)
+            w = self.width
+            profiles = (values[j:j + w] for j in range(0, len(values), w))
+            counts = repeat(1)
+        s = self.search      # also the index of the median in a sorted window
         offsets = []
         contrasts = []
         append_o = offsets.append
         append_c = contrasts.append
-        for j in range(0, len(values), w):
-            window = values[j:j + w]
-            peak = max(window)
-            append_o(window.index(peak) - s)
-            append_c(peak - min(window))
+        if bounds is None:
+            for profile, count in zip(profiles, counts):
+                peak = max(profile)
+                append_o(profile.index(peak) - s)
+                append_c((peak - sorted(profile)[s]) / count)
+        else:
+            for profile, count, (a, b) in zip(profiles, counts, bounds):
+                local = profile[a:b]
+                peak = max(local)
+                append_o(a + local.index(peak) - s)
+                append_c((peak - sorted(profile)[s]) / count)
         return offsets, contrasts
+
+
+def search_bounds(search, offsets, tolerance):
+    """Per sample, the (start, stop) slice of its window where the peak is
+    looked for: within `tolerance` (at least 1) pixels of `offsets`."""
+    reach = max(1, int(tolerance + 0.5))
+    width = 2 * search + 1
+    bounds = []
+    for offset in offsets:
+        c = min(search, max(-search, math.floor(offset + 0.5)))
+        bounds.append((max(0, search + c - reach), min(width, search + c + reach + 1)))
+    return bounds
+
+
+def _picker(indexes):
+    """itemgetter that always returns a tuple (even for one index)."""
+    if len(indexes) == 1:
+        index = indexes[0]
+        return lambda seq: (seq[index],)
+    return operator.itemgetter(*indexes)
 
 
 class Evaluation:
@@ -134,12 +230,21 @@ class Detector:
             raise GeometryError("no usable sample on the calibrated line")
         self.geometry = geometry
         self.ids = ids
-        self.probe = Probe(geometry, ids)
+        self.probe = Probe(geometry, ids, cfg.smooth)
         self.ref_offsets = [float(offsets[i]) for i in ids]
         self.ref_contrasts = [float(contrasts[i]) for i in ids]
         self._initial = list(self.ref_contrasts)
         self.visibility = cfg.visibility
         self.tolerance = cfg.tolerance
+        # The peak is only looked for within `tolerance` of where the line
+        # is (reference offset). A light that moved further (onto a shoe)
+        # leaves that place dark, which is what breaks the sample. Taking
+        # the brightest pixel of the whole window instead, as a first
+        # version did, broke samples whenever sensor noise somewhere in the
+        # window beat a dim line. Seen in simulation only, with noise of the
+        # level measured on the board: in the frames looked at, the broken
+        # samples were such jumps, not contrast drops. The false crossing
+        # seen on the board itself was not analysed.
         self.gap = cfg.gap
         self.max_width = cfg.max_width
         self.adapt_rate = cfg.adapt
@@ -147,15 +252,21 @@ class Detector:
         # included), so min_width keeps its meaning of "fraction of the line".
         self.min_run = max(1, int(math.ceil(cfg.min_width * geometry.n - 1e-9)))
         self.last = None
+        self._centers = None
+        self._bounds = None
+        self._update_bounds()
+
+    def _update_bounds(self):
+        centers = [math.floor(o + 0.5) for o in self.ref_offsets]
+        if centers != self._centers:
+            self._centers = centers
+            self._bounds = search_bounds(self.probe.search, centers, self.tolerance)
 
     def evaluate(self, view):
-        offsets, contrasts = self.probe.measure(view)
+        offsets, contrasts = self.probe.measure(view, self._bounds)
         vis = self.visibility
-        tol = self.tolerance
-        ref_o = self.ref_offsets
         ref_c = self.ref_contrasts
-        broken = [c < vis * rc or abs(o - ro) > tol
-                  for o, c, ro, rc in zip(offsets, contrasts, ref_o, ref_c)]
+        broken = [c < vis * rc for c, rc in zip(contrasts, ref_c)]
         count = broken.count(True)
         coverage = count / len(broken)
         runs = []
@@ -205,6 +316,7 @@ class Detector:
             ref_o[j] += a * (offsets[j] - ref_o[j])
             c = ref_c[j] + a * (contrasts[j] - ref_c[j])
             ref_c[j] = min(2.0 * initial[j], max(0.5 * initial[j], c))
+        self._update_bounds()
 
 
 class LineTracker:

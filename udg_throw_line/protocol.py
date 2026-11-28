@@ -109,11 +109,16 @@ def _calibrate(keyword, args, params):
 
 def _camera(keyword, args, params):
     if args:
-        raise ProtocolError(keyword, "usage: camera [exposure=<lines>] [gain=<n>]")
-    _check_params(keyword, params, ("exposure", "gain"))
+        raise ProtocolError(keyword, "usage: camera [fps=<frames/s>] [exposure=<lines>|max] [gain=<n>]")
+    _check_params(keyword, params, ("fps", "exposure", "gain"))
     values = {}
+    if "fps" in params:
+        values["fps"] = _number(keyword, "fps", params["fps"], 1, 240)
     if "exposure" in params:
-        values["exposure"] = _number(keyword, "exposure", params["exposure"], 1, 1_000_000, int)
+        if params["exposure"].lower() == "max":
+            values["exposure"] = -1      # v4l2.EXPOSURE_MAX
+        else:
+            values["exposure"] = _number(keyword, "exposure", params["exposure"], 1, 1_000_000, int)
     if "gain" in params:
         values["gain"] = _number(keyword, "gain", params["gain"], 1, 100_000, int)
     return Command(keyword, None, values)

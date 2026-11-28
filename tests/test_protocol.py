@@ -38,6 +38,9 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(parse(b"camera exposure=300 gain=16").params, {"exposure": 300, "gain": 16})
         self.assertIn("integer", str(self.error(b"camera exposure=1.5")))
         self.error(b"camera exposure=0")
+        self.assertEqual(parse(b"camera fps=30 exposure=MAX").params, {"fps": 30.0, "exposure": -1})
+        self.error(b"camera fps=0")
+        self.error(b"camera fps=500")
 
     def test_sim(self):
         command = parse(b"sim foot pos=0.4")

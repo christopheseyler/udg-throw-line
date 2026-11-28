@@ -28,7 +28,7 @@ import math
 import operator
 from dataclasses import dataclass, field
 
-from .detection import GeometryError, LineGeometry, Probe
+from .detection import GeometryError, LineGeometry, Probe, search_bounds
 from .frame import frame_from_bytes, write_atomic
 
 FORMAT_VERSION = 1
@@ -49,6 +49,10 @@ class Calibration:
     contrasts: list
     created: str = ""
     stats: dict = field(default_factory=dict)
+    # [detect] smooth the reference was measured with (1 for files written
+    # before the setting existed): averaged profiles have a lower contrast
+    # than single ones, so it must match the live detection.
+    smooth: int = 1
 
     @property
     def samples(self):
@@ -68,6 +72,7 @@ class Calibration:
             "signature": self.signature,
             "line": self.line_text(),
             "step": str(self.step),
+            "smooth": str(self.smooth),
             "created": self.created,
             "samples": str(self.samples),
             "offsets": " ".join("-" if v is None else "%.2f" % v for v in self.offsets),
@@ -103,7 +108,7 @@ class Calibration:
                 raise ValueError("offsets/contrasts/samples lengths differ")
             stats = dict(parser["stats"]) if parser.has_section("stats") else {}
             return cls(section["signature"], line, int(section["step"]), offsets, contrasts,
-                       section.get("created", ""), stats)
+                       section.get("created", ""), stats, int(section.get("smooth", "1")))
         except CalibrationError:
             raise
         except (OSError, KeyError, ValueError, configparser.Error) as exc:
@@ -267,13 +272,13 @@ def _normalize(fmt, ends):
 
 # --- reference -------------------------------------------------------------------
 
-def _measure_frames(fmt, probe, frames):
+def _measure_frames(fmt, probe, frames, bounds=None):
     """Per sample id: list of (offset, contrast) over frames."""
     columns = [[] for _ in probe.ids]
     for data in frames:
         frame = frame_from_bytes(fmt, data)
         try:
-            offsets, contrasts = probe.measure(frame.view)
+            offsets, contrasts = probe.measure(frame.view, bounds)
         finally:
             frame.release()
         for j, pair in enumerate(zip(offsets, contrasts)):
@@ -308,27 +313,39 @@ def compute(fmt, off_frames, on_frames, cfg, signature, line=None, created=""):
     inside = [i for i in range(geometry.n) if geometry.inside[i]]
     if not inside:
         raise CalibrationError("the line is too close to the image border to be measured")
-    probe = Probe(geometry, inside)
-    lit = _measure_frames(fmt, probe, on_frames)
-    dark = _measure_frames(fmt, probe, off_frames) if off_frames else None
+    probe = Probe(geometry, inside, cfg.smooth)
+    # Where the line is in each window: the median over the frames of the
+    # brightest position (a noise spike wins a frame now and then, not
+    # half of them). Then everything is measured near that position, as
+    # the live detection does, so the reference and the live values mean
+    # the same thing.
+    rough = _measure_frames(fmt, probe, on_frames)
+    centers = [_median([o for o, _ in samples]) for samples in rough]
+    bounds = search_bounds(cfg.search, centers, cfg.tolerance)
+    lit = _measure_frames(fmt, probe, on_frames, bounds)
+    dark = _measure_frames(fmt, probe, off_frames, bounds) if off_frames else None
     offsets = [None] * geometry.n
     contrasts = [None] * geometry.n
     used = []
+    # A sample whose contrast swings by more than this from frame to frame
+    # (one standard deviation) would dip under `visibility` on its own every
+    # few seconds: a false crossing waiting to happen.
+    max_spread = (1.0 - cfg.visibility) / 2.0
     for j, i in enumerate(inside):
         samples = lit[j]
         k = len(samples)
         mean_o = sum(o for o, _ in samples) / k
-        var_o = sum((o - mean_o) ** 2 for o, _ in samples) / k
         mean_c = sum(c for _, c in samples) / k
+        spread = math.sqrt(sum((c - mean_c) ** 2 for _, c in samples) / k)
         floor = sum(c for _, c in dark[j]) / len(dark[j]) if dark else 0.0
         if mean_c < min_peak:
             continue                       # too dim
         if dark and mean_c < cfg.snr * floor:
             continue                       # not much brighter than the floor texture
-        if abs(mean_o) > cfg.search - 1:
+        if abs(centers[j]) > cfg.search - 1:
             continue                       # peak at the window edge: not the line
-        if math.sqrt(var_o) > cfg.tolerance:
-            continue                       # peak jumps from frame to frame
+        if spread > max_spread * mean_c:
+            continue                       # too noisy (or flickering) to be trusted
         offsets[i] = mean_o
         contrasts[i] = mean_c
         used.append(mean_c)
@@ -342,4 +359,4 @@ def compute(fmt, off_frames, on_frames, cfg, signature, line=None, created=""):
     info["usable"] = usable
     info["contrast"] = "%.3f" % (sum(used) / usable / fmt.max_value)
     info["frames"] = "%d+%d" % (len(off_frames or ()), len(on_frames))
-    return Calibration(signature, tuple(line), cfg.step, offsets, contrasts, created, info)
+    return Calibration(signature, tuple(line), cfg.step, offsets, contrasts, created, info, cfg.smooth)

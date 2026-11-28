@@ -102,20 +102,23 @@ Dans WSL (même version de Python que la cible) :
 wsl -d Ubuntu-yocto -- bash -c "cd /mnt/d/github/udg-godot/udg-throw-line && python3 -m unittest"
 ```
 
-114 tests, une dizaine de secondes, sous WSL (Python 3.12) comme sous
+125 tests, une dizaine de secondes, sous WSL (Python 3.12) comme sous
 Windows (Python 3.14 ; l'arrêt propre sur SIGTERM n'y est pas vérifié). Couverture : configuration (couches,
 valeurs invalides, fichier livré = valeurs par défaut), protocole (chaque
 commande, valide et invalide), adressage des pixels (trois dispositions
 mémoire × quatre ordres de Bayer, pixel par pixel), en-tête BMP, capture
-V4L2 contre un **faux rkcif** (négociation 640 × 480, ordre de Bayer qui
+V4L2 contre un **faux rkcif + OV5647** (négociation 640 × 480, ordre de Bayer qui
 suit les retournements, mode mémoire 16 bits entre deux `S_FMT`, repli
-« compact », file de tampons, image en erreur, périphérique perdu), tailles
+« compact », cadence par le blanking vertical et exposition maximale réglées
+après le mode, qui les remet à zéro, pilote sans ces contrôles, file de
+tampons, image en erreur, périphérique perdu), tailles
 de structures et numéros d'ioctl (V4L2 et GPIO), requête GPIO octet par
 octet, sortie `gpio-leds`, calibration sur images simulées (ligne
 horizontale et verticale à moins d'un pixel, objet rouge ignoré, sans images
 laser éteint, ligne imposée, ligne absente ou trop faible, persistance),
 détection (pied, pied étroit ignoré, deux pieds, `gap`, `blocked`,
-échantillons morts, suivi borné de la référence), machine d'état, service
+échantillons morts, suivi borné de la référence, lissage, ligne faible noyée
+dans le bruit mesuré sur la carte), machine d'état, service
 complet en horloge simulée (calibration, abonnements, événements,
 expiration, redémarrage d'une caméra figée, caméra absente réessayée,
 capture), et un test d'intégration qui lance le vrai service en
@@ -132,13 +135,13 @@ borne : GPIO du laser, exposition…), puis la ligne de commande (`--port`,
 
 | Section | Clés |
 |---|---|
-| `[camera]` | `video`, `subdev` (`auto`, chemin, `none`), `width`, `height`, `bayer`, `memory_mode` (`word_low`, `word_high`, `compact`, `keep`), `buffers`, `hflip`, `vflip`, `exposure`, `gain`, `retry`, `frame_timeout` |
+| `[camera]` | `video`, `subdev` (`auto`, chemin, `none`), `width`, `height`, `fps` (30 ; 0 = cadence du mode), `bayer`, `memory_mode` (`word_low`, `word_high`, `compact`, `keep`), `buffers`, `hflip`, `vflip`, `exposure` (`max`, 0 ou lignes), `gain`, `retry`, `frame_timeout` |
 | `[laser]` | `backend` (`led`, `gpio`, `none`), `led`, `chip`, `line`, `active_low`, `startup` |
-| `[detect]` | `step`, `search`, `tolerance`, `visibility`, `min_width`, `gap`, `max_width`, `confirm_frames`, `release_frames`, `settle_frames`, `adapt`, `reverse_position` |
+| `[detect]` | `step`, `search`, `smooth`, `tolerance`, `visibility`, `min_width`, `gap`, `max_width`, `confirm_frames`, `release_frames`, `settle_frames`, `adapt`, `reverse_position` |
 | `[calibration]` | `frames`, `settle_frames`, `min_contrast`, `snr`, `min_usable`, `margin` |
 | `[network]` | `address` (bouclage uniquement), `port`, `subscription_ttl`, `max_subscribers` |
 | `[service]` | `data_dir`, `run_dir` |
-| `[simulate]` | `fps`, `line`, `intensity`, `noise` |
+| `[simulate]` | `fps`, `line`, `intensity`, `noise`, `floor_noise` |
 
 ## Outil `udg-throw-line`
 
@@ -181,7 +184,7 @@ Même forme que `udg-leds-service_git.bb` :
 ```bitbake
 SRC_URI = "git://github.com/christopheseyler/udg-throw-line.git;protocol=https;branch=main"
 SRCREV = "<commit>"
-PV = "0.1.0+git"
+PV = "0.2.0+git"
 S = "${WORKDIR}/git"
 inherit systemd
 do_compile[noexec] = "1"
@@ -261,17 +264,27 @@ le module laser, `GPIO_ACTIVE_LOW` pour un étage inverseur. En attendant,
 `/data/udg-throw-line/udg-throw-line.conf` permet d'essayer n'importe quelle
 broche sans reflasher.
 
-## Procédure de validation sur la borne (à faire)
+## Procédure de validation sur la borne
 
-Rien n'a encore tourné sur le matériel. Dans l'ordre :
+Étapes 1 et 2 faites le 26/11/2026 avec la 0.1.0 (service copié dans
+`/data`, laser 5 mW toujours allumé, `backend = none`), étape 3 en partie
+(capture, laser surtout visible sur les photosites rouges ; sens de l'image
+non vérifié) ; la suite attend le laser définitif et
+sa commande. Dans l'ordre :
 
 1. **Caméra** (voir aussi `doc/CAMERA-INTERFACE.md` § 5 de `udg-yocto`) :
    `dmesg | grep -i ov5647`, `journalctl -u udg-throw-line -b` doit montrer
    `camera /dev/videoN: 640x480 GB10, bytesperline 1280, raw16, Bayer GBRG,
    CIF memory mode word_low`. Si la ligne parle de `compact`, l'ioctl privé
-   du rkcif a échoué : le dire dans le journal et le vérifier.
-2. **Service** : `udg-throw-line ping` → `pong 0.1.0 api=1 … camera=streaming`,
-   `udg-throw-line status` → `fps` proche de 90.
+   du rkcif a échoué : le dire dans le journal et le vérifier. **Vu sur la
+   carte** : `/dev/video0` (`stream_cif_mipi_id0`), capteur
+   `/dev/v4l-subdev2` (`m00_b_ov5647 3-0036`), mode `word_low` accepté,
+   valeurs 10 bits cohérentes.
+2. **Service** : `udg-throw-line ping` → `pong 0.2.0 api=1 … camera=streaming`,
+   `udg-throw-line status` → `fps` proche de 30 (réglage par défaut ; ~59
+   avec `fps = 0`). **Vu** : 62,6 i/s avec la cadence du mode (version sans
+   `fps`), alors que le pilote annonce de quoi calculer 58,9 : les cadences
+   calculées sont sans doute ~6 % trop basses, à mesurer.
 3. **Image** : `udg-throw-line snapshot`, copier
    `/run/udg-throw-line/snapshot.bmp` sur le PC : couleurs plausibles (le
    rouge du laser **rouge** : sinon l'ordre de Bayer est faux, le forcer avec
@@ -283,7 +296,7 @@ Rien n'a encore tourné sur le matériel. Dans l'ordre :
 5. **Réglage et calibration** : `doc/DETECTION.md` § 3.
 6. **Détection** : `udg-throw-line watch` et franchir la ligne ; mesurer la
    charge (`top`) et vérifier qu'aucune image n'est perdue (`frames`
-   augmente de ~90 par seconde).
+   augmente de ~30 par seconde).
 7. **Durcissement** : `systemd-analyze verify udg-throw-line.service`,
    `systemd-analyze security udg-throw-line`.
 
@@ -298,25 +311,37 @@ Rien n'a encore tourné sur le matériel. Dans l'ordre :
 3. **Réponses avec le mot-clé** (`ok calibrate …`) : `calibrate` et
    `snapshot` répondent en différé, le client doit pouvoir les reconnaître.
 4. **Capture en Bayer brut, photosites rouges seuls** : pas de dématriçage,
-   pas d'ISP ; la mesure par image tient en un `operator.itemgetter` et trois
-   appels C par échantillon.
+   pas d'ISP ; la mesure par image tient en un `operator.itemgetter`, des
+   sommes cumulées (`itertools.accumulate`) et quelques appels C par
+   échantillon.
 5. **Mode mémoire 16 bits du rkcif** (`word_low`) plutôt que le RAW10
    « compact » par défaut, dont l'ordre des bits n'est pas documenté ; repli
    sur une lecture « MIPI » (octets de poids fort) si l'ioctl échoue.
 6. **Ordre de Bayer lu sur le capteur** après les retournements (l'OV5647
    annonce SGBRG10 avec les retournements par défaut, pas le SBGGR10 de sa
    table de modes).
-7. **640 × 480 à 90 i/s** par défaut : champ complet (binning), latence
-   faible, toutes les images analysées.
+7. **640 × 480 à 30 i/s** par défaut : champ complet (binning), toutes les
+   images analysées. Le mode du pilote tourne à 58,9 i/s, mais l'exposition
+   ne peut pas dépasser une image : à 30 i/s elle double (986 lignes,
+   33 ms), ce qu'il faut derrière un filtre passe-bande. La cadence passe
+   par `VBLANK`, calculé depuis `PIXEL_RATE` et `HBLANK`, réglé **après**
+   le mode (qui le remet à sa valeur), comme l'exposition et le gain.
 8. **Calibration laser éteint / allumé** par le service lui-même : la
    différence ne garde que le laser.
-9. **Détection = ligne masquée ou décalée** sur un tronçon d'au moins
+9. **Détection = ligne absente de sa place** sur un tronçon d'au moins
    `min_width`, anti-rebond sur quelques images ; `blocked` au-delà de
-   `max_width` pour ne pas compter une caméra masquée comme une faute.
+   `max_width` pour ne pas compter une caméra masquée comme une faute. Le
+   pic est cherché à ± `tolerance` de sa position calibrée et comparé à la
+   **médiane** de la fenêtre, fenêtres moyennées sur 3 échantillons voisins
+   (`smooth`). La première version prenait le maximum de toute la fenêtre
+   moins son minimum : **en simulation**, avec un bruit proche de celui de
+   la carte, le pic sautait sur du bruit (faux franchissements) et une
+   ligne masquée gardait un « contraste » presque normal (pieds manqués).
+   Le faux franchissement vu sur la carte n'a pas été analysé.
 10. **Suivi lent de la référence** seulement quand la ligne est entière, borné
     à 0,5–2 × la calibration.
-11. **Calibration liée au mode caméra** (taille, format, retournements) et à
-    `step` ; refusée sinon, avec un message dans le journal.
+11. **Calibration liée au mode caméra** (taille, format, retournements), à
+    `step` et à `smooth` ; refusée sinon, avec un message dans le journal.
 12. **Laser** : `gpio-leds` en production (le noyau tient la ligne éteinte dès
     le démarrage, `ExecStopPost=` peut l'éteindre), GPIO uAPI v2 pour la mise
     au point ; état demandé retenu et réappliqué quand la sortie revient.
@@ -326,14 +351,19 @@ Rien n'a encore tourné sur le matériel. Dans l'ordre :
 
 ## Non vérifié / limites connues
 
-- **Rien n'a tourné sur la carte** : ni la capture réelle (les ioctl sont
-  testés contre un faux pilote écrit d'après les sources du noyau vendor),
-  ni l'ioctl `RKCIF_CMD_SET_CSI_MEMORY_MODE`, ni la sortie laser, ni l'unité
+- **Sur la carte (26/11/2026)** : capture, mode `word_low`, exposition et
+  gain vérifiés avec la version 0.1.0 ; calibration manuelle réussie, mais
+  détection inutilisable avec le laser de 5 mW (ligne à ~20 points au-dessus
+  du fond, bruit ~9 sur une image, ~6 dans le noir : `doc/DETECTION.md` § 6). La cadence
+  configurable, le lissage et la nouvelle mesure ne sont testés que contre
+  le faux pilote et en simulation. Pas encore essayés : sortie laser, unité
   systemd (`DeviceAllow=char-gpiochip` et `char-video4linux` supposent ces
   noms dans `/proc/devices`).
 - La lecture du RAW10 « compact » suppose l'empaquetage MIPI CSI-2
   (non vérifié sur le rkcif) : le mode `word_low` l'évite.
-- Le coût CPU sur la carte n'est pas mesuré (0,11 ms par image sur le PC).
+- Coût CPU sur la carte non mesuré (0,22 ms par image sur le PC avec
+  `smooth = 3`). La calibration bloque la boucle une à deux secondes sur la
+  carte (moyennes en Python pur) : les images de cette période sont sautées.
 - `godot/udg_throw_line.gd` n'a pas été exécuté dans Godot.
 - Limites de la méthode (parallaxe nécessaire, saut au-dessus du plan,
   soleil direct) : `doc/DETECTION.md` § 6.

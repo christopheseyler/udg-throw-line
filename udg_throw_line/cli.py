@@ -17,7 +17,7 @@ EPILOG = """examples:
   udg-throw-line laser on
   udg-throw-line calibrate
   udg-throw-line snapshot          # then: scp root@<kiosk>:/run/udg-throw-line/snapshot.bmp .
-  udg-throw-line camera exposure=300 gain=16
+  udg-throw-line camera fps=30 exposure=max gain=200
   udg-throw-line watch             # print events until Ctrl-C
   udg-throw-line sim foot pos=0.4  # --simulate only
 """

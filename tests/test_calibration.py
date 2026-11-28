@@ -125,7 +125,7 @@ class PersistenceTest(TempDirTest):
     def sample(self):
         return Calibration("640x480 GB10 hflip=0 vflip=0", (0.1, 0.6, 0.9, 0.55), 2,
                            [0.0, -0.5, None, 1.25], [300.0, 280.5, None, 310.0], "2026-11-15 12:00:00",
-                           {"orientation": "horizontal", "contrast": "0.290"})
+                           {"orientation": "horizontal", "contrast": "0.290"}, smooth=3)
 
     def test_roundtrip(self):
         path = self.path("calibration.conf")
@@ -137,7 +137,17 @@ class PersistenceTest(TempDirTest):
         self.assertEqual(loaded.contrasts, [300.0, 280.5, None, 310.0])
         self.assertEqual(loaded.usable, 3)
         self.assertEqual(loaded.stats["orientation"], "horizontal")
+        self.assertEqual(loaded.smooth, 3)
         self.assertEqual(os.listdir(self.tmp), ["calibration.conf"])
+
+    def test_file_without_smooth_was_made_without_it(self):
+        path = self.path("calibration.conf")
+        self.sample().save(path)
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text.replace("smooth = 3\n", ""))
+        self.assertEqual(Calibration.load(path).smooth, 1)
 
     def test_bad_files(self):
         with self.assertRaises(CalibrationError):

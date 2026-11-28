@@ -85,6 +85,21 @@ class ConfigLoadTest(TempDirTest):
             self.assertEqual(cfg.laser_startup, expected, word)
             self.assertEqual(messages, [])
 
+    def test_camera_rate_exposure_and_smoothing(self):
+        etc = self.write("etc.conf", "[camera]\nfps = 0\nexposure = 700\n[detect]\nsmooth = 5\n")
+        cfg, messages = config.load(etc, self.path("data"))
+        self.assertEqual((cfg.fps, cfg.exposure, cfg.smooth), (0.0, 700, 5))
+        self.assertEqual(messages, [])
+        etc = self.write("etc.conf", "[camera]\nexposure = Max\n")
+        self.assertEqual(config.load(etc, self.path("data"))[0].exposure, -1)
+        for section, key, bad in (("camera", "fps", "0.5"), ("camera", "fps", "fast"),
+                                  ("camera", "exposure", "-1"), ("detect", "smooth", "4"),
+                                  ("detect", "smooth", "17")):
+            etc = self.write("etc.conf", "[%s]\n%s = %s\n" % (section, key, bad))
+            cfg, messages = config.load(etc, self.path("data"))
+            self.assertEqual(len(messages), 1, (key, bad))
+            self.assertEqual(getattr(cfg, key), getattr(config.Config(), key))
+
     def test_max_width_must_exceed_min_width(self):
         etc = self.write("etc.conf", "[detect]\nmin_width = 0.3\nmax_width = 0.2\n")
         cfg, messages = config.load(etc, self.path("data"))

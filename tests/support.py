@@ -32,11 +32,13 @@ def make_cfg(**values):
     return cfg
 
 
-def sim_frames(cfg, lit=True, count=1, feet=(), start=0.0):
-    """Bytes copies of `count` simulated frames. feet: (pos, width, lift)."""
+def sim_frames(cfg, lit=True, count=1, feet=(), start=0.0, seed=1):
+    """Bytes copies of `count` simulated frames. feet: (pos, width, lift).
+    Same seed, same noise: give calibration and test frames different ones
+    when the noise matters."""
     laser = SimLaser()
     laser.lit = lit
-    camera = SimCamera(cfg, laser)
+    camera = SimCamera(cfg, laser, seed=seed)
     camera.open(start)
     for pos, width, lift in feet:
         camera.add_foot(pos, width, 0, lift, start)

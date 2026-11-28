@@ -294,6 +294,8 @@ class Service:
             problem = "made for '%s', camera is '%s'" % (cal.signature, self.camera.signature)
         elif cal.step != self.cfg.step:
             problem = "made with [detect] step = %d, now %d" % (cal.step, self.cfg.step)
+        elif cal.smooth != self.cfg.smooth:
+            problem = "made with [detect] smooth = %d, now %d" % (cal.smooth, self.cfg.smooth)
         else:
             try:
                 geometry = LineGeometry(self.camera.fmt, cal.line, cal.step, self.cfg.search)

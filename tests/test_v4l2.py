@@ -4,9 +4,12 @@ The expected numbers come from a C program compiled against the Linux uapi
 headers (linux/videodev2.h, v4l2-subdev.h, media-bus-format.h; sizes are the
 same on aarch64 and x86_64):
     sizeof v4l2_capability 104, v4l2_format 208, v4l2_requestbuffers 20,
-    v4l2_buffer 88, v4l2_plane 64, v4l2_control 8, v4l2_subdev_format 88;
+    v4l2_buffer 88, v4l2_plane 64, v4l2_control 8, v4l2_subdev_format 88,
+    v4l2_queryctrl 68, v4l2_ext_controls 32, v4l2_ext_control 20;
     offsetof v4l2_buffer.m 64, .length 72; v4l2_plane.m 8;
-    v4l2_pix_format_mplane.plane_fmt 20, .num_planes 180.
+    v4l2_pix_format_mplane.plane_fmt 20, .num_planes 180;
+    v4l2_queryctrl.minimum 40, .default_value 52; v4l2_ext_controls.controls 24;
+    v4l2_ext_control.value64 12.
 """
 
 import ctypes
@@ -33,6 +36,14 @@ class AbiTest(unittest.TestCase):
         self.assertEqual(SUBDEV_FORMAT.size, 88)
         self.assertEqual(v4l2._FMT_PLANES, 8 + 20)
         self.assertEqual(v4l2._FMT_NUM_PLANES, 8 + 180)
+        self.assertEqual(v4l2.QUERYCTRL.size, 68)
+        self.assertEqual(v4l2.EXT_CONTROLS.size, 32)
+        self.assertEqual(v4l2.EXT_CONTROL.size, 20)
+        # Field offsets: minimum / default_value; controls pointer; value64.
+        self.assertEqual(struct.calcsize("<II32s"), 40)
+        self.assertEqual(struct.calcsize("<II32siii"), 52)
+        self.assertEqual(struct.calcsize("<IIIiI4x"), 24)
+        self.assertEqual(struct.calcsize("<III"), 12)
 
     def test_ioctl_numbers(self):
         expected = {
@@ -40,6 +51,7 @@ class AbiTest(unittest.TestCase):
             "VIDIOC_REQBUFS": 0xC0145608, "VIDIOC_QUERYBUF": 0xC0585609, "VIDIOC_QBUF": 0xC058560F,
             "VIDIOC_DQBUF": 0xC0585611, "VIDIOC_STREAMON": 0x40045612, "VIDIOC_STREAMOFF": 0x40045613,
             "VIDIOC_G_CTRL": 0xC008561B, "VIDIOC_S_CTRL": 0xC008561C,
+            "VIDIOC_QUERYCTRL": 0xC0445624, "VIDIOC_G_EXT_CTRLS": 0xC0205647,
             "VIDIOC_SUBDEV_G_FMT": 0xC0585604, "VIDIOC_SUBDEV_S_FMT": 0xC0585605,
             # rkcif-config.h, _IOR/_IOW('V', BASE_VIDIOC_PRIVATE + 0/1, int)
             "RKCIF_CMD_GET_CSI_MEMORY_MODE": 0x800456C0, "RKCIF_CMD_SET_CSI_MEMORY_MODE": 0x400456C1,
@@ -60,11 +72,18 @@ class AbiTest(unittest.TestCase):
         self.assertEqual(v4l2.MBUS_CODES[0x3007], ("BGGR", 10))
         self.assertEqual((v4l2.V4L2_CID_EXPOSURE, v4l2.V4L2_CID_ANALOGUE_GAIN, v4l2.V4L2_CID_HFLIP),
                          (0x00980911, 0x009E0903, 0x00980914))
+        self.assertEqual((v4l2.V4L2_CID_VBLANK, v4l2.V4L2_CID_HBLANK, v4l2.V4L2_CID_PIXEL_RATE),
+                         (0x009E0901, 0x009E0902, 0x009F0902))
+        self.assertEqual(v4l2.V4L2_CTRL_WHICH_CUR_VAL, 0)
 
 
-MODES = [(2592, 1944), (1920, 1080), (1296, 972), (640, 480)]
+# (width, height): (pixel_rate, hts, vts), from ov5647_modes[] in the vendor kernel.
+MODES = {(2592, 1944): (87500000, 2844, 0x7B0), (1920, 1080): (81666700, 2416, 0x450),
+         (1296, 972): (81666700, 1896, 0x59B), (640, 480): (55000000, 1852, 0x1F8)}
 # ov5647_get_mbus_code(): index = hflip | vflip << 1
 FLIP_CODES = [0x300E, 0x3007, 0x300F, 0x300A]
+OV5647_VTS_MAX = 32767
+OV5647_EXPOSURE_DEFAULT = 1000
 
 
 class FakeRkcif:
@@ -80,7 +99,9 @@ class FakeRkcif:
         self.controls = {v4l2.V4L2_CID_HFLIP: 0, v4l2.V4L2_CID_VFLIP: 0, v4l2.V4L2_CID_EXPOSURE: 1000,
                          v4l2.V4L2_CID_ANALOGUE_GAIN: 32, v4l2.V4L2_CID_EXPOSURE_AUTO: 1,
                          v4l2.V4L2_CID_AUTOGAIN: 0}
+        self.blanking = True          # False: a driver without PIXEL_RATE/HBLANK/VBLANK
         self.sensor = (2592, 1944)
+        self._apply_mode()
         self.mode = v4l2.CSI_LVDS_MEM_COMPACT
         self.fmt = None
         self.buffers = []
@@ -102,6 +123,30 @@ class FakeRkcif:
 
     def code(self):
         return FLIP_CODES[self.controls[v4l2.V4L2_CID_HFLIP] | self.controls[v4l2.V4L2_CID_VFLIP] << 1]
+
+    # Control ranges, as ov5647_set_pad_fmt() / ov5647_s_ctrl() keep them.
+    def _apply_mode(self):
+        """Choosing a mode resets the frame length and clamps the exposure."""
+        pixel_rate, hts, vts = MODES[self.sensor]
+        height = self.sensor[1]
+        self.ranges = {
+            v4l2.V4L2_CID_VBLANK: (24, OV5647_VTS_MAX - height, vts - height),
+            v4l2.V4L2_CID_EXPOSURE: (4, vts - 4, min(vts - 4, OV5647_EXPOSURE_DEFAULT)),
+            v4l2.V4L2_CID_ANALOGUE_GAIN: (16, 1023, 32),
+        }
+        self.controls[v4l2.V4L2_CID_HBLANK] = hts - self.sensor[0]
+        self.controls[v4l2.V4L2_CID_VBLANK] = vts - height
+        self.pixel_rate = pixel_rate
+        self._clamp(v4l2.V4L2_CID_EXPOSURE)
+
+    def _clamp(self, cid):
+        lo, hi, _ = self.ranges[cid]
+        self.controls[cid] = min(hi, max(lo, self.controls[cid]))
+
+    def frame_rate(self):
+        width, height = self.sensor
+        return self.pixel_rate / ((width + self.controls[v4l2.V4L2_CID_HBLANK])
+                                  * (height + self.controls[v4l2.V4L2_CID_VBLANK]))
 
     def stride(self, width):
         if self.mode == v4l2.CSI_LVDS_MEM_COMPACT:
@@ -191,15 +236,46 @@ class FakeRkcif:
     def _vidioc_streamoff(self, fd, arg):
         self.streaming = False
 
+    def _known(self, cid):
+        if cid not in self.controls or (not self.blanking and cid in (v4l2.V4L2_CID_VBLANK, v4l2.V4L2_CID_HBLANK)):
+            raise OSError(errno.EINVAL, "Invalid argument")
+
     def _vidioc_s_ctrl(self, fd, arg):
         cid, value = CONTROL.unpack(arg)
-        if cid not in self.controls:
-            raise OSError(errno.EINVAL, "Invalid argument")
+        self._known(cid)
+        if cid == v4l2.V4L2_CID_HBLANK:
+            raise OSError(errno.EACCES, "Permission denied")     # read-only
         self.controls[cid] = value
+        if cid in self.ranges:
+            self._clamp(cid)
+        if cid == v4l2.V4L2_CID_VBLANK:
+            # ov5647_s_ctrl(): the exposure range follows the frame length.
+            height = self.sensor[1]
+            vblank = self.controls[cid]
+            self.ranges[v4l2.V4L2_CID_EXPOSURE] = (4, height + vblank - 4,
+                                                   min(height + vblank - 4, OV5647_EXPOSURE_DEFAULT))
+            self._clamp(v4l2.V4L2_CID_EXPOSURE)
 
     def _vidioc_g_ctrl(self, fd, arg):
         cid, _ = CONTROL.unpack(arg)
+        self._known(cid)
         arg[:] = CONTROL.pack(cid, self.controls[cid])
+
+    def _vidioc_queryctrl(self, fd, arg):
+        cid = v4l2.QUERYCTRL.unpack(arg)[0]
+        if cid not in self.ranges or (not self.blanking and cid == v4l2.V4L2_CID_VBLANK):
+            raise OSError(errno.EINVAL, "Invalid argument")
+        lo, hi, default = self.ranges[cid]
+        arg[:] = v4l2.QUERYCTRL.pack(cid, 1, b"control", lo, hi, 1, default, 0)
+
+    def _vidioc_g_ext_ctrls(self, fd, arg):
+        which, count, _, _, _, address = v4l2.EXT_CONTROLS.unpack(arg)
+        self.calls.append(("ext", which, count))
+        cid = v4l2.EXT_CONTROL.unpack(ctypes.string_at(address, v4l2.EXT_CONTROL.size))[0]
+        if cid != v4l2.V4L2_CID_PIXEL_RATE or not self.blanking:
+            raise OSError(errno.EINVAL, "Invalid argument")
+        reply = v4l2.EXT_CONTROL.pack(cid, 0, 0, self.pixel_rate)
+        ctypes.memmove(address, reply, len(reply))
 
     def _vidioc_subdev_g_fmt(self, fd, arg):
         values = list(SUBDEV_FORMAT.unpack(arg))
@@ -210,6 +286,7 @@ class FakeRkcif:
         values = list(SUBDEV_FORMAT.unpack(arg))
         width, height = values[2], values[3]
         self.sensor = min(MODES, key=lambda m: abs(m[0] - width) + abs(m[1] - height))
+        self._apply_mode()
         values[2], values[3], values[4] = self.sensor[0], self.sensor[1], self.code()
         arg[:] = SUBDEV_FORMAT.pack(*values)
 
@@ -243,7 +320,7 @@ class CameraTest(TempDirTest):
         self.assertEqual(fake.sensor, (640, 480))
         self.assertEqual(fake.controls[v4l2.V4L2_CID_EXPOSURE], 300)
         self.assertEqual(fake.controls[v4l2.V4L2_CID_ANALOGUE_GAIN], 16)
-        self.assertEqual(camera.controls, {"exposure": 300, "gain": 16})
+        self.assertEqual(camera.controls, {"exposure": 300, "gain": 16, "fps": 30.0})
         self.assertTrue(fake.streaming)
         self.assertEqual(len(fake.queued), 4)
         self.assertEqual(camera.signature, "640x480 GB10 hflip=0 vflip=0")
@@ -254,6 +331,66 @@ class CameraTest(TempDirTest):
         first = calls.index("VIDIOC_S_FMT")
         self.assertEqual(calls[first + 1], "RKCIF_CMD_SET_CSI_MEMORY_MODE")
         self.assertEqual(calls[first + 2], "VIDIOC_S_FMT")
+
+    def test_frame_rate_and_longest_exposure(self):
+        fake = FakeRkcif()
+        camera = self.camera(fake)            # defaults: fps 30, exposure max
+        camera.open()
+        # 55 MHz / (1852 x 30) = 990 lines per frame: VBLANK 510, exposure up to 986.
+        self.assertEqual(fake.controls[v4l2.V4L2_CID_VBLANK], 510)
+        self.assertEqual(fake.controls[v4l2.V4L2_CID_EXPOSURE], 986)
+        self.assertAlmostEqual(fake.frame_rate(), 30.0, places=1)
+        self.assertEqual(camera.controls["exposure"], 986)
+        self.assertEqual(camera.controls["fps"], 30.0)
+        self.assertIn(("ext", v4l2.V4L2_CTRL_WHICH_CUR_VAL, 1), fake.calls)
+        # Frame length and exposure after the mode, which resets both.
+        calls = [c for c in fake.calls if isinstance(c, str)]
+        mode = calls.index("VIDIOC_SUBDEV_S_FMT")
+        self.assertGreater(calls.index("VIDIOC_G_EXT_CTRLS"), mode)
+        self.assertGreater(len(calls) - 1 - calls[::-1].index("VIDIOC_S_CTRL"), mode)
+
+    def test_exposure_is_set_after_the_mode(self):
+        # The first version set and read it back before choosing the mode:
+        # the status showed 1000 lines on the board, the mode's limit is 500.
+        fake = FakeRkcif()
+        camera = self.camera(fake, exposure=900)
+        camera.open()
+        self.assertEqual(fake.controls[v4l2.V4L2_CID_EXPOSURE], 900)
+        self.assertEqual(camera.controls["exposure"], 900)
+
+    def test_mode_frame_rate_when_fps_is_0(self):
+        fake = FakeRkcif()
+        camera = self.camera(fake, fps=0)
+        camera.open()
+        self.assertEqual(fake.controls[v4l2.V4L2_CID_VBLANK], 24)
+        self.assertEqual(fake.controls[v4l2.V4L2_CID_EXPOSURE], 500)     # max of the 58.9/s mode
+        self.assertNotIn("fps", camera.controls)
+
+    def test_driver_without_blanking_controls(self):
+        fake = FakeRkcif()
+        fake.blanking = False
+        camera = self.camera(fake)
+        camera.open()                         # warning only
+        self.assertEqual(camera.state, "streaming")
+        self.assertEqual(fake.controls[v4l2.V4L2_CID_EXPOSURE], 500)
+        self.assertNotIn("fps", camera.controls)
+
+    def test_live_frame_rate_change_keeps_the_longest_exposure(self):
+        fake = FakeRkcif()
+        camera = self.camera(fake)
+        camera.open()
+        values = camera.set_controls(fps=15)
+        self.assertEqual(fake.controls[v4l2.V4L2_CID_VBLANK], 1500)     # 1980 lines per frame
+        self.assertEqual(values["exposure"], 1976)
+        self.assertEqual(values["fps"], 15.0)
+        # Faster than the mode allows: VBLANK at its minimum, rate as obtained.
+        values = camera.set_controls(fps=60)
+        self.assertEqual(fake.controls[v4l2.V4L2_CID_VBLANK], 24)
+        self.assertEqual(values["exposure"], 500)
+        self.assertEqual(values["fps"], 58.9)
+        # A fixed exposure is kept (within the new frame).
+        camera.set_controls(exposure=300)
+        self.assertEqual(camera.set_controls(fps=30)["exposure"], 300)
 
     def test_flips_change_the_bayer_order(self):
         fake = FakeRkcif()

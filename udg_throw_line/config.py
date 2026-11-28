@@ -45,7 +45,8 @@ class Config:
     buffers: int = 4
     hflip: bool = False
     vflip: bool = False
-    exposure: int = 0        # 0 = leave the driver's value
+    fps: float = 30.0        # 0 = the sensor mode's own rate (~59/s at 640x480)
+    exposure: int = -1       # sensor lines; -1 = "max" (as long as the frame rate allows), 0 = driver's value
     gain: int = 0            # 0 = leave the driver's value
     camera_retry: float = 5.0
     frame_timeout: float = 2.0
@@ -59,6 +60,7 @@ class Config:
     # [detect]
     step: int = 2
     search: int = 6
+    smooth: int = 3
     tolerance: float = 2.0
     visibility: float = 0.5
     min_width: float = 0.02
@@ -89,6 +91,7 @@ class Config:
     sim_line: tuple = (0.08, 0.62, 0.92, 0.55)
     sim_intensity: float = 0.5
     sim_noise: float = 0.02
+    sim_floor_noise: float = 0.0
     # Not configurable: where the values came from, for the startup log.
     sources: list = field(default_factory=list)
 
@@ -161,6 +164,42 @@ def _even_size(lo, hi):
     return parse
 
 
+def _odd_range(lo, hi):
+    inner = _int_range(lo, hi)
+
+    def parse(text):
+        value = inner(text)
+        if value % 2 == 0:
+            # Centered on the sample: as many neighbours on each side.
+            raise ConfigError("expected an odd number")
+        return value
+    return parse
+
+
+def _frame_rate(text):
+    try:
+        value = float(text.strip())
+    except ValueError:
+        raise ConfigError("expected a number of frames per second (0 = the sensor's own)") from None
+    if not (value == 0 or 1 <= value <= 240):
+        raise ConfigError("expected 0 (the sensor's own rate) or 1..240")
+    return value
+
+
+def parse_exposure(text):
+    """Sensor lines, `max` (longest the frame rate allows) or 0 (driver's value)."""
+    value = text.strip().lower()
+    if value == "max":
+        return -1
+    try:
+        lines = int(value, 10)
+    except ValueError:
+        raise ConfigError("expected max, 0 or a number of sensor lines") from None
+    if not 0 <= lines <= 1_000_000:
+        raise ConfigError("expected max, 0 or 1..1000000 sensor lines")
+    return lines
+
+
 def _laser_state(text):
     value = text.strip().lower()
     if value in ("on",) + _TRUE:
@@ -226,7 +265,8 @@ SCHEMA = {
     ("camera", "buffers"): ("buffers", _int_range(2, 16)),
     ("camera", "hflip"): ("hflip", parse_bool),
     ("camera", "vflip"): ("vflip", parse_bool),
-    ("camera", "exposure"): ("exposure", _int_range(0, 1_000_000)),
+    ("camera", "fps"): ("fps", _frame_rate),
+    ("camera", "exposure"): ("exposure", parse_exposure),
     ("camera", "gain"): ("gain", _int_range(0, 100_000)),
     ("camera", "retry"): ("camera_retry", _float_range(0.5, 3600)),
     ("camera", "frame_timeout"): ("frame_timeout", _float_range(0.2, 60)),
@@ -238,6 +278,7 @@ SCHEMA = {
     ("laser", "startup"): ("laser_startup", _laser_state),
     ("detect", "step"): ("step", _int_range(1, 16)),
     ("detect", "search"): ("search", _int_range(2, 40)),
+    ("detect", "smooth"): ("smooth", _odd_range(1, 15)),
     ("detect", "tolerance"): ("tolerance", _float_range(0.5, 20)),
     ("detect", "visibility"): ("visibility", _float_range(0.05, 0.95)),
     ("detect", "min_width"): ("min_width", _float_range(0.0, 0.5)),
@@ -264,6 +305,7 @@ SCHEMA = {
     ("simulate", "line"): ("sim_line", parse_line),
     ("simulate", "intensity"): ("sim_intensity", _float_range(0.0, 1.0)),
     ("simulate", "noise"): ("sim_noise", _float_range(0.0, 0.5)),
+    ("simulate", "floor_noise"): ("sim_floor_noise", _float_range(0.0, 0.5)),
 }
 
 _OVERRIDE_RE = re.compile(r"^([a-z_]+)\.([a-z0-9_]+)=(.*)$", re.S)

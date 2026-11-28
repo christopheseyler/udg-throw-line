@@ -1,6 +1,6 @@
 import unittest
 
-from udg_throw_line.calibration import compute
+from udg_throw_line.calibration import CalibrationError, compute
 from udg_throw_line.detection import Detector, Evaluation, GeometryError, LineGeometry, LineTracker, Probe
 from udg_throw_line.frame import FrameFormat, frame_from_bytes
 
@@ -110,11 +110,46 @@ class DetectorTest(unittest.TestCase):
         self.assertEqual(len(result.runs), 2)
 
     def test_close_feet_merge_with_gap(self):
-        feet = [(0.40, 0.06, 8), (0.465, 0.06, 8)]     # ~1 sample apart
+        feet = [(0.40, 0.06, 8), (0.48, 0.06, 8)]     # 3 intact samples apart
         merged = evaluate(self.detector(gap=3), self.fmt, self.frame(feet=feet))
         split = evaluate(self.detector(gap=0), self.fmt, self.frame(feet=feet))
         self.assertEqual(len(merged.runs), 1)
         self.assertEqual(len(split.runs), 2)
+
+    def test_smoothing_closes_a_one_sample_gap(self):
+        # The documented cost of [detect] smooth: one intact sample between
+        # two broken stretches averages with two broken neighbours.
+        feet = [(0.40, 0.06, 8), (0.465, 0.06, 8)]     # ~1 sample apart
+        smoothed = evaluate(self.detector(gap=0), self.fmt, self.frame(feet=feet))
+        single = evaluate(self.detector(gap=0, smooth=1), self.fmt, self.frame(feet=feet))
+        self.assertEqual(len(smoothed.runs), 1)
+        self.assertEqual(len(single.runs), 2)
+        # ... while the extent of a foot is unchanged.
+        foot = [(0.5, 0.06, 8)]
+        a = evaluate(self.detector(), self.fmt, self.frame(feet=foot)).largest
+        b = evaluate(self.detector(smooth=1), self.fmt, self.frame(feet=foot)).largest
+        self.assertEqual(a, b)
+
+    def test_dim_line_in_sensor_noise(self):
+        """Regression test on fixed noise draws, NOT a brightness threshold.
+        Floor noise +/-12 counts (sd ~7, between the ~6 and ~9 measured on
+        the board), line 1.5 times the 5 mW laser's ~20 counts, min_contrast
+        lowered from 0.04 to 0.005. This brightness was the first to pass
+        with smooth = 3 among 15 combinations tried on these same draws; on
+        5 fresh draws it gave 12 non-clear frames out of 600 and 92 feet out
+        of 100 (doc/DETECTION.md, section 6)."""
+        sim = dict(sim_intensity=0.03, sim_noise=0.0, sim_floor_noise=0.012)
+        on, fmt = sim_frames(make_cfg(**sim), lit=True, count=8, seed=11)
+        clear, _ = sim_frames(make_cfg(**sim), lit=True, count=40, start=7.0, seed=12)
+        crossed, _ = sim_frames(make_cfg(**sim), lit=True, count=10, start=7.0, seed=13, feet=[(0.5, 0.08, 8)])
+        # No laser-off frames, as with [laser] backend = none on the board.
+        with self.assertRaisesRegex(CalibrationError, "usable"):
+            compute(fmt, [], on, make_cfg(smooth=1, min_contrast=0.005, **sim), "sim")
+        cfg = make_cfg(smooth=3, min_contrast=0.005, **sim)
+        cal = compute(fmt, [], on, cfg, "sim")
+        detector = Detector(LineGeometry(fmt, cal.line, cfg.step, cfg.search), cal.offsets, cal.contrasts, cfg)
+        self.assertEqual([evaluate(detector, fmt, data).cls for data in clear], ["clear"] * 40)
+        self.assertEqual([evaluate(detector, fmt, data).cls for data in crossed], ["crossed"] * 10)
 
     def test_blocked(self):
         result = evaluate(self.detector(), self.fmt, self.frame(feet=[(0.5, 0.8, 8)]))

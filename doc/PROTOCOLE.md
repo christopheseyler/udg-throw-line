@@ -35,7 +35,7 @@ enveloppe tout ce qui suit.
 | `calibrate [line=x0,y0,x1,y1]` | cherche la ligne et l'enregistre (≈ 1 s, **personne sur la ligne**) | `ok calibrate line=… samples=… usable=… contrast=… orientation=… mode=…` ou `err calibrate <pourquoi>` |
 | `forget` | oublie la calibration | `ok forget` |
 | `snapshot` | écrit l'image courante en BMP | `ok snapshot path=/run/udg-throw-line/snapshot.bmp size=320x240` |
-| `camera [exposure=<lignes>] [gain=<n>]` | lit / règle exposition et gain (non persistant) | `ok camera exposure=… gain=…` |
+| `camera [fps=<i/s>] [exposure=<lignes>\|max] [gain=<n>]` | lit / règle cadence, exposition et gain (non persistant) | `ok camera exposure=… fps=… gain=…` |
 | `sim foot pos=<0-1> [width=<0-1>] [duration=<s>] [lift=<px>]`, `sim clear` | `--simulate` seulement : pose / retire un pied virtuel | `ok sim foot from=… to=… duration=…` |
 
 Détails :
@@ -53,6 +53,11 @@ Détails :
   bouge. `line=` impose la ligne (coordonnées normalisées 0–1 dans l'image)
   quand la recherche automatique échoue. ` warning=not-saved` en fin de
   réponse : calibration active mais pas écrite sur `/data`.
+- **`camera`** : `exposure=max` = la plus longue que la cadence permet
+  (une image entière) ; après un changement de `fps`, une exposition `max`
+  suit la nouvelle durée d'image. Les valeurs lues en retour sont celles du
+  capteur (il les borne). Réglages perdus au redémarrage du service : les
+  reporter dans `[camera]`.
 - **`snapshot`** : image couleur à demi-résolution de l'image brute, avec
   les échantillons de la ligne dessinés de part et d'autre du laser (vert =
   intact, jaune = coupé dans la dernière image, magenta = non surveillé,
@@ -62,7 +67,7 @@ Détails :
 ### `status`
 
 ```
-ok status laser=on laser_wanted=on output=led:udg-laser camera=streaming source=v4l2:/dev/video11,GB10,640x480,GBRG,raw16 fps=89.9 frames=12345 exposure=300 gain=16 calibrated=yes line=0.0953,0.6187,0.9047,0.5513 samples=130 usable=128 watching=yes state=clear coverage=0.00 crossings=3 subscribers=1
+ok status laser=on laser_wanted=on output=led:udg-laser camera=streaming source=v4l2:/dev/video0,GB10,640x480,GBRG,raw16 fps=30.0 frames=12345 exposure=986 gain=200 calibrated=yes line=0.0953,0.6187,0.9047,0.5513 samples=130 usable=128 watching=yes state=clear coverage=0.00 crossings=3 subscribers=1
 ```
 
 - `laser` : état réel de la sortie ; `laser_wanted` : état demandé ;
@@ -102,7 +107,7 @@ Changement d'état de la ligne. `seq` augmente à chaque événement.
   verticale), `reverse_position = yes` inverse le sens. `pos` est le milieu
   du plus long tronçon coupé, `runs` le nombre de tronçons (deux pieds).
 - Délais : `crossed` après `confirm_frames` images coupées d'affilée (2,
-  soit ~22 ms à 90 i/s), `clear` après `release_frames` images entières (5).
+  soit ~67 ms à 30 i/s), `clear` après `release_frames` images entières (5).
 - Un passage `crossed` → `blocked` (ou l'inverse) est possible sans repasser
   par `clear`.
 
@@ -120,10 +125,19 @@ non calibrée).
 
 1. Au démarrage : rien de particulier (l'autoload s'abonne seul) ;
    éventuellement `await ping()` pour vérifier `api=1`.
-2. Pendant une partie : `laser(true)`, puis réagir à `line_crossed` (faute
-   de pied) ; `is_crossed()` donne l'état courant, par exemple au moment
-   d'une touche de fléchette reçue de la cible. `laser(false)` entre les
-   parties si la ligne ne doit pas rester allumée.
+2. À chaque tour : `laser(true)` quand le joueur peut lancer (la ligne qui
+   apparaît le lui montre), `laser(false)` à la fin de ses fléchettes. La
+   ligne n'est surveillée que laser allumé, et pas tout de suite : le
+   service ignore `settle_frames` images (4, ~130 ms à 30 i/s, des images
+   prises avant l'allumage), puis envoie `event line state=clear`, environ
+   0,2 s après `laser on`. Si `state=crossed` arrive à la place, le joueur
+   est déjà sur la ligne. Entre-temps, `is_watching()` est faux : une
+   fléchette reçue avant le premier `clear` n'est pas jugée. Ensuite,
+   réagir à `line_crossed` (faute de pied) ; `is_crossed()` donne l'état
+   courant, par exemple au moment d'une touche de fléchette reçue de la
+   cible. Ne laisser la ligne allumée que pendant les lancers évite aussi
+   aux joueurs qui ramassent leurs fléchettes au pied de la borne d'avoir
+   les yeux dans le faisceau.
 3. Écran de réglage (installation) : `snapshot()` pour cadrer la caméra,
    `calibrate()` avec personne sur la ligne, afficher la réponse.
 4. À l'arrêt : rien. `udg-game.service` peut appeler

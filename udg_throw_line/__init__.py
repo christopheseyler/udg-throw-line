@@ -6,7 +6,7 @@ a foot that crosses it hides or displaces part of it, and the service tells
 the game (Godot) over local UDP. See doc/PROTOCOLE.md.
 """
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 # Major version of the UDP protocol. `ping` announces it so the game can
 # check that it talks to a service it understands (the service lives in the
