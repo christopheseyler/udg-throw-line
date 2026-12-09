@@ -68,6 +68,7 @@ class Config:
     shift: float = 0.7       # sub-pixel move of the line that breaks a sample, red-plane pixels (0 = off)
     visibility: float = 0.4
     brighter: float = 2.0    # light above brighter x reference breaks a sample too (0 = off)
+    compensate: bool = True  # ignore motion and light change shared by the whole line
     min_width: float = 0.04
     gap: int = 1
     max_width: float = 0.6
@@ -286,6 +287,7 @@ SCHEMA = {
     ("detect", "smooth"): ("smooth", _float_range(0.0, 0.5)),
     ("detect", "shift"): ("shift", _float_range(0.0, 10.0)),
     ("detect", "brighter"): ("brighter", _brighter),
+    ("detect", "compensate"): ("compensate", parse_bool),
     ("detect", "tolerance"): ("tolerance", _float_range(0.5, 20)),
     ("detect", "visibility"): ("visibility", _float_range(0.05, 0.95)),
     ("detect", "min_width"): ("min_width", _float_range(0.0, 0.5)),

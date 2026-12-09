@@ -68,7 +68,7 @@ class ServiceTest(TempDirTest):
     def test_start_uncalibrated(self):
         h = Harness(self)
         self.assertEqual(h.camera.state, "streaming")
-        self.assertEqual(h.cmd("ping"), "pong 0.3.0 api=1 laser=off camera=streaming calibrated=no watching=no")
+        self.assertEqual(h.cmd("ping"), "pong 0.4.0 api=1 laser=off camera=streaming calibrated=no watching=no")
         status = h.cmd("status")
         self.assertIn("calibrated=no", status)
         self.assertIn("state=unknown", status)

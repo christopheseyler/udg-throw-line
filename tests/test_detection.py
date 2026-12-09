@@ -228,17 +228,58 @@ class DetectorTest(unittest.TestCase):
         for ref, initial in zip(detector.ref_contrasts, detector._initial):
             self.assertAlmostEqual(ref, 3 * initial, places=6)
 
-    def test_a_sub_pixel_move_breaks_the_line(self):
-        # The light caught by a toe barely over the line: all of it still
-        # there, a fraction of a pixel away. Reference moved by 1 pixel here.
-        moved = [None if o is None else o + 1.0 for o in self.cal.offsets]
-        cfg = make_cfg()
+    def run_with(self, offsets=None, contrasts=None, **values):
+        cfg = make_cfg(**values)
         geometry = LineGeometry(self.fmt, self.cal.line, cfg.step, cfg.search)
-        result = evaluate(Detector(geometry, moved, self.cal.contrasts, cfg), self.fmt, self.frame())
-        self.assertEqual(result.cls, "blocked")
-        off = make_cfg(shift=0)
-        result = evaluate(Detector(geometry, moved, self.cal.contrasts, off), self.fmt, self.frame())
+        detector = Detector(geometry, offsets or self.cal.offsets, contrasts or self.cal.contrasts, cfg)
+        return evaluate(detector, self.fmt, self.frame()), detector
+
+    def test_a_sub_pixel_move_of_a_stretch_breaks_it(self):
+        # The light caught by a toe barely over the line: all of it still
+        # there, a fraction of a pixel away, over a stretch of the line.
+        n = len(self.cal.offsets)
+        moved = [None if o is None else (o + 1.0 if 0.45 * n <= i < 0.6 * n else o)
+                 for i, o in enumerate(self.cal.offsets)]
+        result, _ = self.run_with(moved)
+        self.assertEqual(result.cls, "crossed")
+        start, end, _ = result.largest
+        self.assertAlmostEqual((start + end) / 2, 0.52, delta=0.04)
+        result, _ = self.run_with(moved, shift=0)
         self.assertEqual(result.cls, "clear")
+
+    def test_the_whole_line_moving_is_not_a_foot(self):
+        # A dart hitting the cabinet shakes the camera: the whole line moves
+        # in the image. Reference 1 pixel off everywhere here.
+        moved = [None if o is None else o + 1.0 for o in self.cal.offsets]
+        result, detector = self.run_with(moved)
+        self.assertEqual(result.cls, "clear")
+        self.assertAlmostEqual(detector.motion, -1.0, delta=0.15)
+        result, _ = self.run_with(moved, compensate=False)
+        self.assertEqual(result.cls, "blocked")
+        # A camera that turns a little: the move grows along the line.
+        n = len(self.cal.offsets)
+        turned = [None if o is None else o + 2.0 * i / n - 1.0 for i, o in enumerate(self.cal.offsets)]
+        result, _ = self.run_with(turned)
+        self.assertEqual(result.cls, "clear")
+        result, _ = self.run_with(turned, compensate=False)
+        self.assertNotEqual(result.cls, "clear")
+
+    def test_light_shared_by_the_whole_line(self):
+        # The whole line at 35 % of its reference (a smeared, shaken frame):
+        # followed within x0.75, so it stays clear; without, all broken.
+        dim = [None if c is None else c / 0.35 for c in self.cal.contrasts]
+        result, detector = self.run_with(contrasts=dim)
+        self.assertEqual(result.cls, "clear")
+        self.assertAlmostEqual(detector.light, 0.75, places=2)
+        result, _ = self.run_with(contrasts=dim, compensate=False)
+        self.assertEqual(result.cls, "blocked")
+        # ... but a line that goes dark as a whole still shows.
+        frame = frame_from_bytes(self.fmt, self.frame(lit=False))
+        try:
+            dark = self.run_with()[1].evaluate(frame.view)
+        finally:
+            frame.release()
+        self.assertEqual(dark.cls, "blocked")
 
     def test_a_much_brighter_line_breaks_too(self):
         # The light a toe front sends back to the camera, at the line's own

@@ -204,6 +204,17 @@ class Probe:
         return offsets, contrasts
 
 
+COMMON_GAIN = 1.33
+
+
+def _median(values):
+    ordered = sorted(values)
+    n = len(ordered)
+    if n == 0:
+        return 0.0
+    return ordered[n // 2] if n % 2 else (ordered[n // 2 - 1] + ordered[n // 2]) / 2
+
+
 def smooth_samples(fraction, n):
     """Odd number of samples averaged for [detect] smooth = `fraction` of a
     line of n samples (1 = no averaging). A fraction keeps the averaged
@@ -289,6 +300,24 @@ class Detector:
         # Run length counted in samples of the whole line (dead samples
         # included), so min_width keeps its meaning of "fraction of the line".
         self.min_run = max(1, int(math.ceil(cfg.min_width * geometry.n - 1e-9)))
+        # Motion and light change shared by the whole line are not a foot:
+        # the camera shaken by a dart hitting the cabinet, a mount settling
+        # (the raised camera + laser block drifted by a third of a pixel in
+        # minutes on the board), the exposure of a shaken frame smearing
+        # the line. A foot changes a stretch of the line, never all of it.
+        # The common move is a straight function along the line (a median
+        # per half of the line), so a camera that turns a little cancels
+        # too; the common light ratio is the median, used within
+        # 1/COMMON_GAIN..COMMON_GAIN only, so that a line going dark as a
+        # whole (laser off, camera covered) still shows as "blocked".
+        self.compensate = cfg.compensate and len(ids) >= 8
+        t = geometry.t
+        self._t = [t[i] for i in ids]
+        self._half = len(ids) // 2
+        self._t1 = _median(self._t[:self._half]) if self.compensate else 0.0
+        self._t2 = _median(self._t[self._half:]) if self.compensate else 0.0
+        self.motion = 0.0          # last common move at mid-line, pixels
+        self.light = 1.0           # last common light ratio (bounded)
         self.last = None
         self._centers = None
         self._bounds = None
@@ -302,12 +331,24 @@ class Detector:
 
     def evaluate(self, view):
         offsets, contrasts = self.probe.measure(view, self._bounds)
-        vis = self.visibility
         ref_c = self.ref_contrasts
+        moves = [o - ro for o, ro in zip(offsets, self.ref_offsets)]
+        gain = 1.0
+        if self.compensate:
+            h = self._half
+            m1, m2 = _median(moves[:h]), _median(moves[h:])
+            t1, t2 = self._t1, self._t2
+            slope = (m2 - m1) / (t2 - t1) if t2 > t1 else 0.0
+            moves = [d - (m1 + slope * (t - t1)) for d, t in zip(moves, self._t)]
+            self.motion = (m1 + m2) / 2
+            ratio = _median([c / rc if rc > 0 else 1.0 for c, rc in zip(contrasts, ref_c)])
+            gain = min(COMMON_GAIN, max(1.0 / COMMON_GAIN, ratio))
+            self.light = gain
+        low = self.visibility * gain
+        high = (self.brighter or float("inf")) * gain
         limit = self.shift or float("inf")
-        high = self.brighter or float("inf")
-        broken = [c < vis * rc or c > high * rc or abs(o - ro) > limit
-                  for o, c, ro, rc in zip(offsets, contrasts, self.ref_offsets, ref_c)]
+        broken = [c < low * rc or c > high * rc or abs(d) > limit
+                  for d, c, rc in zip(moves, contrasts, ref_c)]
         count = broken.count(True)
         coverage = count / len(broken)
         runs = []

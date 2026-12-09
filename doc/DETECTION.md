@@ -28,6 +28,17 @@ chaussure), monte au-dessus de `brighter` × référence (lumière renvoyée par
 le bout de la chaussure), ou si la ligne s'est déplacée de plus de `shift`
 pixel.
 
+Avant ce jugement, le service retire ce qui est **commun à toute la ligne**
+(`compensate`) : un pied ne change qu'un tronçon, jamais toute la ligne. Le
+déplacement commun est estimé comme une droite le long de la ligne (une
+médiane par moitié de ligne : une caméra qui pivote un peu s'annule
+aussi) ; c'est ce que fait une secousse du meuble quand une fléchette
+frappe, ou un support qui se tasse (sur la borne, le bloc fraîchement
+remonté a dérivé de 0,3 pixel en quelques minutes, ce que la compensation
+mesure). La variation de lumière commune (médiane) n'est suivie qu'entre
+× 0,75 et × 1,33 : une ligne qui s'éteint en entier (laser coupé, caméra
+masquée) reste `blocked`.
+
 Un tronçon d'échantillons coupés d'au moins `min_width` de la ligne est un
 **franchissement** (`crossed`). Plus de `max_width` de la ligne coupée d'un
 coup : `blocked` (caméra masquée, laser en défaut…). L'état est confirmé sur
@@ -131,10 +142,22 @@ bruit du capteur, très au-delà du minimum (§ 6).
 - **Parallaxe** : la caméra ne doit pas regarder dans le plan du laser,
   sinon la lumière renvoyée par la chaussure retombe exactement sur la
   ligne (un test le documente : `test_light_sent_back_in_place_is_invisible`).
-  Sur la borne, la caméra voit la ligne presque dans ce plan : la pointe à
-  3 cm ne déplaçait la lumière que d'un tiers de pixel. Elle a été vue par
-  le seuil `brighter`, pas par le décalage. Une caméra placée plus haut
-  au-dessus du laser verrait mieux le décalage.
+  Sur la borne, la caméra est 25 mm sous le laser : elle voit la ligne
+  presque dans ce plan, et la pointe à 3 cm ne déplaçait la lumière que
+  d'un tiers de pixel. Inverser caméra et laser ne change rien (même
+  écart). Ce qui compte est l'écart vertical entre les deux ; estimation
+  du décalage pour une pointe à 3 cm en 1920 × 1080, laser à 75 cm, avec
+  l'échelle mesurée sur la borne (un point ≈ 0,35 cm au sol à 2,54 m, soit
+  ~1,35 mrad : le module a un champ plus large que la Pi Camera standard ;
+  une première estimation supposait 53,5° et donnait des pixels deux fois
+  trop forts) : ~0,1 pixel avec 25 mm d'écart (monter tout le bloc ne
+  change rien), ~0,65 pixel avec la caméra 20 cm au-dessus du laser,
+  ~1 pixel avec 30 cm, ~1,2 pixel avec 40 cm, ~2,7 pixels au-dessus de la
+  cible (~1,95 m, à 3,1 m de la ligne). Plus la caméra est haute, plus elle
+  voit aussi, à la place de la ligne, le devant de la chaussure non éclairé
+  plutôt que le point lumineux (utile pour une chaussure sombre). Garder le
+  laser bas : c'est ce qui fait raser le sol au plan du laser près de la
+  ligne. Estimations sur une géométrie simplifiée, non mesurées.
 - Une ligne **plutôt horizontale** ou **plutôt verticale** dans l'image
   convient (le service essaie les deux) ; l'image peut être retournée
   (`hflip`, `vflip`), seul le sens de `pos` change.
@@ -239,6 +262,7 @@ valeur calibrée.
 | `shift` | 0.7 | déplacement de la ligne (pixels, au dixième près) qui coupe l'échantillon ; 0 = sans |
 | `visibility` | 0.4 | lumière minimale relative ; une ombre de pied laissait 5 à 30 % |
 | `brighter` | 2.0 | lumière maximale relative (0 = sans) ; la pointe à 3 cm donnait 2 à 4 fois plus |
+| `compensate` | yes | retire le déplacement et la variation de lumière communs à toute la ligne (secousses, support qui se tasse) |
 | `min_width` | 0.04 | plus petit tronçon compté (4 % de la ligne : ~2,4 cm sur 60 cm) |
 | `gap` | 1 | échantillons intacts tolérés dans un tronçon |
 | `max_width` | 0.6 | au-delà : `blocked` |
@@ -279,6 +303,38 @@ sans alerte ; pointe à 3 cm au milieu vue (6,7 s, de 47 à 58 %) ; pointe à
 moins près du bout que la première fois). Une seule paire de chaussures,
 un essai par geste.
 
+**Trois chaussures (même jour, lumière normale de la pièce, laser
+légèrement défocalisé, réglages par défaut)**, un geste à la fois, pointe
+au milieu de la ligne, tenue environ 5 s :
+
+| Chaussure | Pointe à 3 cm | Pointe à 10 cm |
+|---|---|---|
+| Première paire (essais ci-dessus) | vue (6,7 s) | vue (8,2 s, laser net) |
+| Noire mate | **pas vue** | vue de justesse : 4 alertes de 0,4 à 2 s en 6 s, tronçon de 44 à 48 % |
+| Blanche brillante | **pas vue** | vue (9,0 s, de 42 à 54 %) |
+
+Ces chaussures étaient seulement posées : leur pointe, relevée, ne
+touchait pas vraiment le sol, et près de la ligne le plan du laser n'est
+qu'à quelques millimètres du sol. Refait avec la pointe bien appuyée
+(bloc caméra + laser un peu remonté, recalibré) : blanche brillante à
+3 cm **vue** (6,2 s, de 48 à 54 %), noire mate à 3 cm **toujours pas
+vue**. Images brutes de la noire comparées à une image vide prise juste
+après : la lumière de la ligne tombe à 45-50 % sur environ 2,5 cm
+seulement (là où la pointe dépasse), soit après la moyenne sur 8 % de la
+ligne (~4,5 cm) une baisse d'environ 25 %, du même ordre que les
+variations du chatoiement. Au même moment, toute la ligne s'était décalée
+de 0,3 pixel entre deux images vides à quelques minutes d'écart : le bloc
+fraîchement remonté bougeait encore.
+
+La pointe à 3 cm n'était donc vue que grâce au seuil `brighter`, et
+seulement parce que la première chaussure renvoyait plus de lumière que le
+sol. Une chaussure noire mate (qui absorbe) ou blanche brillante (qui
+renvoie la lumière comme un miroir, ailleurs que vers la caméra) ne la
+rend pas plus forte, et la caméra, à 25 mm du laser, ne voit ni décalage
+ni ombre (§ 2, Caméra). Sur 4 heures de fonctionnement, aucune fausse
+alerte en l'absence de personnes (130 minutes d'affilée sans alerte) ; les
+rafales d'alertes correspondaient à des passages devant la borne.
+
 Stabilité sans personne (3,5 minutes chacun, mesure toutes les 30 s, pic
 au-dessus du sol, un point sur quatre) :
 
@@ -289,10 +345,15 @@ au-dessus du sol, un point sur quatre) :
 
 **Limites :**
 
-- Pas de parallaxe, pas de décalage visible (§ 2) : seuls l'ombre et le
-  seuil `brighter` restent. Un pied dont le bout renvoie moins de lumière
-  que le sol (chaussure noire mate ?) et ne fait pas d'ombre visible
-  pourrait passer : non essayé.
+- **Montage actuel (caméra à 25 mm du laser) : une pointe qui dépasse de
+  quelques centimètres n'est vue que si la chaussure renvoie plus de
+  lumière que le sol.** Chaussures noire mate et blanche brillante : pointe
+  à 3 cm pas vue, pointe à 10 cm vue (de justesse pour la noire). Remède
+  attendu, non essayé : écarter nettement la caméra du laser
+  verticalement (40 cm et plus, ou au-dessus de la cible), pour que la
+  lumière tombée sur la chaussure se décale d'un pixel ou plus dans
+  l'image et que la caméra voie le devant de la chaussure non éclairé à la
+  place de la ligne (estimations, § 2), quelle que soit la chaussure.
 - Un pied qui reste **au-dessus** du plan du laser sans le couper (pied
   levé au-dessus de la ligne) n'est pas vu : près de la ligne, ce plan n'est
   qu'à quelques millimètres du sol.

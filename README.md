@@ -146,7 +146,7 @@ borne : GPIO du laser, exposition…), puis la ligne de commande (`--port`,
 |---|---|
 | `[camera]` | `video`, `subdev` (`auto`, chemin, `none`), `width`, `height` (1920 × 1080), `fps` (30 ; 0 = cadence du mode), `bayer`, `memory_mode` (`word_low`, `word_high`, `compact`, `keep`), `buffers`, `hflip`, `vflip`, `exposure` (`max`, 0 ou lignes), `gain` (16 = 1×), `retry`, `frame_timeout` |
 | `[laser]` | `backend` (`led`, `gpio`, `none`), `led`, `chip`, `line`, `active_low`, `startup` |
-| `[detect]` | `step`, `search`, `smooth` (part de la ligne), `tolerance`, `shift`, `visibility`, `brighter`, `min_width`, `gap`, `max_width`, `confirm_frames`, `release_frames`, `settle_frames`, `adapt`, `reverse_position` |
+| `[detect]` | `step`, `search`, `smooth` (part de la ligne), `tolerance`, `shift`, `visibility`, `brighter`, `compensate`, `min_width`, `gap`, `max_width`, `confirm_frames`, `release_frames`, `settle_frames`, `adapt`, `reverse_position` |
 | `[calibration]` | `frames`, `settle_frames`, `min_contrast`, `snr`, `min_usable`, `margin` |
 | `[network]` | `address` (bouclage uniquement), `port`, `subscription_ttl`, `max_subscribers` |
 | `[service]` | `data_dir`, `run_dir` |
@@ -214,7 +214,7 @@ Même forme que `udg-leds-service_git.bb` :
 ```bitbake
 SRC_URI = "git://github.com/christopheseyler/udg-throw-line.git;protocol=https;branch=main"
 SRCREV = "<commit>"
-PV = "0.3.0+git"
+PV = "0.4.0+git"
 S = "${WORKDIR}/git"
 inherit systemd
 do_compile[noexec] = "1"
@@ -310,7 +310,7 @@ essai sans personne et l'unité systemd. Dans l'ordre :
    carte** : `/dev/video0` (`stream_cif_mipi_id0`), capteur
    `/dev/v4l-subdev2` (`m00_b_ov5647 3-0036`), mode `word_low` accepté,
    valeurs 10 bits cohérentes.
-2. **Service** : `udg-throw-line ping` → `pong 0.3.0 api=1 … camera=streaming`,
+2. **Service** : `udg-throw-line ping` → `pong 0.4.0 api=1 … camera=streaming`,
    `udg-throw-line status` → `fps` proche de 30. **Vu** : 30,0 i/s en
    1920 × 1080 ; en 640 × 480, 31,8 i/s demandés à 30 (et 62,6 au lieu des
    58,9 calculés à la cadence du mode) : dans ce mode, le pilote annonce un
@@ -363,7 +363,10 @@ essai sans personne et l'unité systemd. Dans l'ordre :
    tronçon d'au moins `min_width` : sa lumière (sommée en travers, au-dessus
    de la médiane de la fenêtre, moyennée sur 8 % de la ligne) tombe sous
    `visibility` ou monte au-dessus de `brighter` fois la référence, ou sa
-   position (barycentre, au dixième de pixel) bouge de plus de `shift`.
+   position (barycentre, au dixième de pixel) bouge de plus de `shift`,
+   une fois retirés le déplacement et la variation de lumière communs à
+   toute la ligne (`compensate` : secousses du meuble, support qui se
+   tasse ; un pied ne change jamais toute la ligne).
    Anti-rebond sur quelques images ; `blocked` au-delà de `max_width`. Chaque
    étape vient d'un essai : `doc/DETECTION.md` § 1.
 10. **Suivi lent de la référence** seulement quand la ligne est entière, borné
