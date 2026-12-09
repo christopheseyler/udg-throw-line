@@ -300,8 +300,23 @@ class CameraTest(TempDirTest):
             self.write(os.path.join("sysfs", entry, "name"), name + "\n")
 
     def camera(self, fake, **cfg):
+        # The tests below were written for the 640x480 mode; the default
+        # 1920x1080 has its own test.
+        cfg.setdefault("width", 640)
+        cfg.setdefault("height", 480)
         return V4L2Camera(make_cfg(**cfg), ioctl=fake.ioctl, opener=fake.opener, mapper=fake.mapper,
                           sysfs=self.sysfs)
+
+    def test_default_mode_is_the_full_resolution_centre(self):
+        fake = FakeRkcif()
+        camera = V4L2Camera(make_cfg(), ioctl=fake.ioctl, opener=fake.opener, mapper=fake.mapper, sysfs=self.sysfs)
+        camera.open()
+        self.assertEqual(fake.sensor, (1920, 1080))
+        self.assertEqual((camera.fmt.width, camera.fmt.height, camera.fmt.layout), (1920, 1080, "raw16"))
+        # 81.67 MHz / (2416 x 30) = 1127 lines: VBLANK 47, exposure up to 1123
+        # (the board read back 1123 too), gain 1.0x.
+        self.assertEqual(fake.controls[v4l2.V4L2_CID_VBLANK], 47)
+        self.assertEqual(camera.controls, {"exposure": 1123, "gain": 16, "fps": 30.0})
 
     def test_open_negotiates_640x480_raw16(self):
         fake = FakeRkcif()

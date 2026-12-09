@@ -13,7 +13,7 @@ class ConfigLoadTest(TempDirTest):
     def test_defaults_without_files(self):
         cfg, messages = config.load(self.path("absent.conf"), self.path("data"))
         self.assertEqual(messages, [])
-        self.assertEqual((cfg.width, cfg.height), (640, 480))
+        self.assertEqual((cfg.width, cfg.height), (1920, 1080))
         self.assertEqual(cfg.port, 47810)
         self.assertEqual(cfg.laser_backend, "led")
         self.assertFalse(cfg.laser_startup)
@@ -45,7 +45,7 @@ class ConfigLoadTest(TempDirTest):
         self.write("data/udg-throw-line.conf", "[camera]\nwidth = 641\nheight = banana\n")
         cfg, messages = config.load(etc, self.path("data"))
         self.assertEqual(cfg.width, 1296)
-        self.assertEqual(cfg.height, 480)
+        self.assertEqual(cfg.height, 1080)
         self.assertEqual(len(messages), 2)
         self.assertTrue(all(level == "error" for level, _ in messages))
         self.assertIn("even", messages[0][1])
@@ -86,15 +86,16 @@ class ConfigLoadTest(TempDirTest):
             self.assertEqual(messages, [])
 
     def test_camera_rate_exposure_and_smoothing(self):
-        etc = self.write("etc.conf", "[camera]\nfps = 0\nexposure = 700\n[detect]\nsmooth = 5\n")
+        etc = self.write("etc.conf", "[camera]\nfps = 0\nexposure = 700\n[detect]\nsmooth = 0.12\nshift = 0\n")
         cfg, messages = config.load(etc, self.path("data"))
-        self.assertEqual((cfg.fps, cfg.exposure, cfg.smooth), (0.0, 700, 5))
+        self.assertEqual((cfg.fps, cfg.exposure, cfg.smooth, cfg.shift), (0.0, 700, 0.12, 0.0))
         self.assertEqual(messages, [])
         etc = self.write("etc.conf", "[camera]\nexposure = Max\n")
         self.assertEqual(config.load(etc, self.path("data"))[0].exposure, -1)
         for section, key, bad in (("camera", "fps", "0.5"), ("camera", "fps", "fast"),
-                                  ("camera", "exposure", "-1"), ("detect", "smooth", "4"),
-                                  ("detect", "smooth", "17")):
+                                  ("camera", "exposure", "-1"), ("detect", "smooth", "0.6"),
+                                  ("detect", "smooth", "3x"), ("detect", "shift", "-1"),
+                                  ("detect", "brighter", "1.05")):
             etc = self.write("etc.conf", "[%s]\n%s = %s\n" % (section, key, bad))
             cfg, messages = config.load(etc, self.path("data"))
             self.assertEqual(len(messages), 1, (key, bad))

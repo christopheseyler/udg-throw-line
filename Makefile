@@ -36,7 +36,10 @@ install:
 		'$(PYTHON)' '$(LIBDIR)' > $(DESTDIR)$(BINDIR)/udg-throw-line-service
 	printf '#!%s\nimport sys\nsys.path.insert(0, "%s")\nfrom udg_throw_line.cli import main\nsys.exit(main())\n' \
 		'$(PYTHON)' '$(LIBDIR)' > $(DESTDIR)$(BINDIR)/udg-throw-line
-	chmod 0755 $(DESTDIR)$(BINDIR)/udg-throw-line-service $(DESTDIR)$(BINDIR)/udg-throw-line
+	printf '#!%s\nimport sys\nsys.path.insert(0, "%s")\nfrom udg_throw_line.preview import main\nsys.exit(main())\n' \
+		'$(PYTHON)' '$(LIBDIR)' > $(DESTDIR)$(BINDIR)/udg-throw-line-preview
+	chmod 0755 $(DESTDIR)$(BINDIR)/udg-throw-line-service $(DESTDIR)$(BINDIR)/udg-throw-line \
+		$(DESTDIR)$(BINDIR)/udg-throw-line-preview
 	$(INSTALL) -d $(DESTDIR)$(SYSTEMD_UNITDIR)
 	sed 's|/usr/bin/udg-throw-line-service|$(BINDIR)/udg-throw-line-service|g' systemd/udg-throw-line.service \
 		> $(DESTDIR)$(SYSTEMD_UNITDIR)/udg-throw-line.service
@@ -46,7 +49,8 @@ install:
 
 uninstall:
 	rm -rf $(DESTDIR)$(LIBDIR)
-	rm -f $(DESTDIR)$(BINDIR)/udg-throw-line-service $(DESTDIR)$(BINDIR)/udg-throw-line
+	rm -f $(DESTDIR)$(BINDIR)/udg-throw-line-service $(DESTDIR)$(BINDIR)/udg-throw-line \
+		$(DESTDIR)$(BINDIR)/udg-throw-line-preview
 	rm -f $(DESTDIR)$(SYSTEMD_UNITDIR)/udg-throw-line.service
 	rm -f $(DESTDIR)$(SYSCONFDIR)/udg-throw-line.conf
 

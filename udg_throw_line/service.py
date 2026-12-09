@@ -18,7 +18,7 @@ import time
 
 from . import API_VERSION, VERSION, config, log, protocol
 from .calibration import Calibration, CalibrationError, compute
-from .detection import Detector, GeometryError, LineGeometry, LineTracker
+from .detection import Detector, GeometryError, LineGeometry, LineTracker, smooth_samples
 from .frame import CYAN, GREEN, MAGENTA, YELLOW, bmp_bytes, draw_points, render_rgb, write_atomic
 from .laser import NullLaser, SimLaser, make_laser
 from .protocol import format_fields
@@ -294,13 +294,15 @@ class Service:
             problem = "made for '%s', camera is '%s'" % (cal.signature, self.camera.signature)
         elif cal.step != self.cfg.step:
             problem = "made with [detect] step = %d, now %d" % (cal.step, self.cfg.step)
-        elif cal.smooth != self.cfg.smooth:
-            problem = "made with [detect] smooth = %d, now %d" % (cal.smooth, self.cfg.smooth)
         else:
             try:
                 geometry = LineGeometry(self.camera.fmt, cal.line, cal.step, self.cfg.search)
+                smooth = smooth_samples(self.cfg.smooth, geometry.n)
                 if geometry.n != cal.samples:
                     problem = "%d samples stored, the line now has %d" % (cal.samples, geometry.n)
+                elif cal.smooth != smooth:
+                    problem = ("made averaging %d samples, [detect] smooth = %g now averages %d"
+                               % (cal.smooth, self.cfg.smooth, smooth))
                 else:
                     self.detector = Detector(geometry, cal.offsets, cal.contrasts, self.cfg)
                     self.geometry = geometry

@@ -28,11 +28,16 @@ import math
 import operator
 from dataclasses import dataclass, field
 
-from .detection import GeometryError, LineGeometry, Probe, search_bounds
+from .detection import GeometryError, LineGeometry, Probe, search_bounds, smooth_samples
 from .frame import frame_from_bytes, write_atomic
 
-FORMAT_VERSION = 1
+# 2: contrasts are the line's whole light across the window (sum above the
+# floor) and offsets sub-pixel centroids; version 1 files held peaks.
+FORMAT_VERSION = 2
 MIN_POINTS = 12
+# Shortest line accepted, as a fraction of the image width (or height): a
+# 60 cm line seen from the kiosk covered 13 % of the 640x480 image.
+MIN_SPAN = 0.10
 FIT_TOLERANCE = 1.5     # red-plane pixels
 
 
@@ -49,9 +54,8 @@ class Calibration:
     contrasts: list
     created: str = ""
     stats: dict = field(default_factory=dict)
-    # [detect] smooth the reference was measured with (1 for files written
-    # before the setting existed): averaged profiles have a lower contrast
-    # than single ones, so it must match the live detection.
+    # Samples averaged (smooth_samples() of [detect] smooth for this line)
+    # when the reference was measured: it must match the live detection.
     smooth: int = 1
 
     @property
@@ -226,6 +230,17 @@ def find_line(on, off, min_peak):
             candidates.append((0, orientation, None, "no line through the bright points"))
             continue
         m, c, inliers = fit
+        # Scattered bright spots of the scene that happen to fall on the
+        # extension of the fitted line are not part of it. Without laser-off
+        # frames (laser not switchable), such spots made the line look "too
+        # broken" on the board: its extent ran to the far spots and its
+        # density collapsed. They are cut from the ends; a gap inside the
+        # line (a foot during calibration, a dark patch) stays.
+        inliers = _trim_sparse_ends(inliers, max(8, int(0.05 * size)))
+        if len(inliers) >= 2:
+            refit = _fit(inliers, FIT_TOLERANCE)
+            if refit is not None:
+                m, c, _ = refit
         xs = [x for x, _ in inliers]
         a0, a1 = min(xs), max(xs)
         span = a1 - a0 + 1
@@ -233,7 +248,7 @@ def find_line(on, off, min_peak):
         problem = None
         if len(inliers) < MIN_POINTS:
             problem = "only %d points on a line" % len(inliers)
-        elif span < 0.15 * size:
+        elif span < MIN_SPAN * size:
             problem = "line spans only %d%% of the image" % (100 * span // size)
         elif density < 0.5:
             problem = "line too broken (%d%% of its length visible)" % (100 * density)
@@ -250,6 +265,27 @@ def find_line(on, off, min_peak):
                                "with nobody on it?" % reasons)
     best = max(valid, key=lambda item: item[0])
     return best[2], best[4]
+
+
+def _trim_sparse_ends(points, window):
+    """Drops points from both ends (sorted by x) while fewer than half of the
+    `window` columns starting at the end point hold a point."""
+    points = sorted(points)
+    xs = [x for x, _ in points]
+
+    def dense(k, direction):
+        if direction > 0:
+            inside = sum(1 for x in xs[k:k + window] if x < xs[k] + window)
+        else:
+            inside = sum(1 for x in xs[max(0, k - window + 1):k + 1] if x > xs[k] - window)
+        return inside >= window / 2
+
+    lo, hi = 0, len(points) - 1
+    while lo < hi and not dense(lo, 1):
+        lo += 1
+    while hi > lo and not dense(hi, -1):
+        hi -= 1
+    return points[lo:hi + 1]
 
 
 def _trim(ends, amount):
@@ -313,7 +349,8 @@ def compute(fmt, off_frames, on_frames, cfg, signature, line=None, created=""):
     inside = [i for i in range(geometry.n) if geometry.inside[i]]
     if not inside:
         raise CalibrationError("the line is too close to the image border to be measured")
-    probe = Probe(geometry, inside, cfg.smooth)
+    smooth = smooth_samples(cfg.smooth, geometry.n)
+    probe = Probe(geometry, inside, smooth)
     # Where the line is in each window: the median over the frames of the
     # brightest position (a noise spike wins a frame now and then, not
     # half of them). Then everything is measured near that position, as
@@ -359,4 +396,4 @@ def compute(fmt, off_frames, on_frames, cfg, signature, line=None, created=""):
     info["usable"] = usable
     info["contrast"] = "%.3f" % (sum(used) / usable / fmt.max_value)
     info["frames"] = "%d+%d" % (len(off_frames or ()), len(on_frames))
-    return Calibration(signature, tuple(line), cfg.step, offsets, contrasts, created, info, cfg.smooth)
+    return Calibration(signature, tuple(line), cfg.step, offsets, contrasts, created, info, smooth)

@@ -63,7 +63,7 @@ class IntegrationTest(TempDirTest):
     def test_session(self):
         code, out = self.cli("ping")
         self.assertEqual(code, 0)
-        self.assertTrue(out.startswith("pong 0.2.0 api=1"))
+        self.assertTrue(out.startswith("pong 0.3.0 api=1"))
         self.assertEqual(self.cli("laser", "on"), (0, "ok laser on"))
         code, out = self.cli("calibrate")
         self.assertEqual(code, 0, out)

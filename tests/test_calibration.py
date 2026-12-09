@@ -63,6 +63,20 @@ class ComputeTest(unittest.TestCase):
         self.assertAlmostEqual(x0, sim_x(cfg.sim_line, y0), delta=1 / 320)
         self.assertAlmostEqual(x1, sim_x(cfg.sim_line, y1), delta=1 / 320)
 
+    def test_scattered_spots_on_the_line_extension_are_not_the_line(self):
+        # Without laser-off frames, bright spots of the scene that fall on
+        # the extension of the line used to stretch it ("too broken").
+        from udg_throw_line.calibration import find_line
+        plane = [[30.0] * 320 for _ in range(240)]
+        for u in range(100, 201):
+            plane[120][u] = 300.0
+        for u in (8, 31, 57, 250, 283, 311):
+            plane[120][u] = 300.0
+        ends, info = find_line(plane, None, 40)
+        self.assertEqual(info["orientation"], "horizontal")
+        self.assertEqual((round(ends[0]), round(ends[2])), (100, 200))
+        self.assertAlmostEqual(ends[1], 120, places=3)
+
     def test_red_object_cancels_out(self):
         cfg = make_cfg()
         fmt, off, on = self.frames(cfg)
@@ -93,12 +107,22 @@ class ComputeTest(unittest.TestCase):
             compute(fmt, off, on, cfg, "sig")
 
     def test_partly_hidden_line(self):
-        cfg = make_cfg()
+        # Without averaging, the hidden tenth of the line is dead; the line
+        # is still found whole (a gap inside it is not an end).
+        cfg = make_cfg(smooth=0)
         fmt, off, on = self.frames(cfg, feet=[(0.5, 0.1, 30)])
         cal = compute(fmt, off, on, cfg, "sig")
         dead = cal.samples - cal.usable
         self.assertGreater(dead, 0.08 * cal.samples)
         self.assertLess(dead, 0.15 * cal.samples)
+        # With the default averaging (8 % of the line) only the middle of
+        # the hidden part stays dead: its edges average with lit neighbours.
+        cfg = make_cfg()
+        smoothed = compute(fmt, off, on, cfg, "sig")
+        self.assertEqual(smoothed.samples, cal.samples)
+        dead = [i / (smoothed.samples - 1) for i, c in enumerate(smoothed.contrasts) if c is None]
+        self.assertTrue(dead)
+        self.assertTrue(all(0.40 < t < 0.60 for t in dead), dead)
 
     def test_manual_line(self):
         cfg = make_cfg()
@@ -156,7 +180,7 @@ class PersistenceTest(TempDirTest):
         self.sample().save(path)
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
-        for broken in (text.replace("version = 1", "version = 9"),
+        for broken in (text.replace("version = 2", "version = 9"),
                        text.replace("samples = 4", "samples = 5"),
                        text.replace("line = ", "line = 0.1,"),
                        "[other]\n"):

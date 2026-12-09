@@ -38,16 +38,19 @@ class Config:
     # [camera]
     video: str = "auto"
     subdev: str = "auto"
-    width: int = 640
-    height: int = 480
+    # 1920x1080 = the OV5647's full-resolution centre crop: no binning, no
+    # skipped rows (the 640x480 mode skips rows, and a focused line fell
+    # between the rows read), 4x the detail of 640x480, 30 frames/s.
+    width: int = 1920
+    height: int = 1080
     bayer: str = "auto"
     memory_mode: str = "word_low"
     buffers: int = 4
     hflip: bool = False
     vflip: bool = False
-    fps: float = 30.0        # 0 = the sensor mode's own rate (~59/s at 640x480)
+    fps: float = 30.0        # 0 = the sensor mode's own rate
     exposure: int = -1       # sensor lines; -1 = "max" (as long as the frame rate allows), 0 = driver's value
-    gain: int = 0            # 0 = leave the driver's value
+    gain: int = 16           # 16 = 1.0x; 0 = leave the driver's value (2.0x, saturated the 20 mW line at 1080p)
     camera_retry: float = 5.0
     frame_timeout: float = 2.0
     # [laser]
@@ -60,10 +63,12 @@ class Config:
     # [detect]
     step: int = 2
     search: int = 6
-    smooth: int = 3
+    smooth: float = 0.08     # fraction of the line averaged around each sample (0 = off)
     tolerance: float = 2.0
-    visibility: float = 0.5
-    min_width: float = 0.02
+    shift: float = 0.7       # sub-pixel move of the line that breaks a sample, red-plane pixels (0 = off)
+    visibility: float = 0.4
+    brighter: float = 2.0    # light above brighter x reference breaks a sample too (0 = off)
+    min_width: float = 0.04
     gap: int = 1
     max_width: float = 0.6
     confirm_frames: int = 2
@@ -87,6 +92,8 @@ class Config:
     data_dir: str = DEFAULT_DATA_DIR
     run_dir: str = DEFAULT_RUN_DIR
     # [simulate]
+    sim_width: int = 640     # the synthetic scene keeps VGA: pure-Python rendering
+    sim_height: int = 480
     sim_fps: float = 30.0
     sim_line: tuple = (0.08, 0.62, 0.92, 0.55)
     sim_intensity: float = 0.5
@@ -164,16 +171,14 @@ def _even_size(lo, hi):
     return parse
 
 
-def _odd_range(lo, hi):
-    inner = _int_range(lo, hi)
-
-    def parse(text):
-        value = inner(text)
-        if value % 2 == 0:
-            # Centered on the sample: as many neighbours on each side.
-            raise ConfigError("expected an odd number")
-        return value
-    return parse
+def _brighter(text):
+    try:
+        value = float(text.strip())
+    except ValueError:
+        raise ConfigError("expected a factor such as 2.0 (0 = off)") from None
+    if not (value == 0 or 1.1 <= value <= 20):
+        raise ConfigError("expected 0 (off) or 1.1..20")
+    return value
 
 
 def _frame_rate(text):
@@ -278,7 +283,9 @@ SCHEMA = {
     ("laser", "startup"): ("laser_startup", _laser_state),
     ("detect", "step"): ("step", _int_range(1, 16)),
     ("detect", "search"): ("search", _int_range(2, 40)),
-    ("detect", "smooth"): ("smooth", _odd_range(1, 15)),
+    ("detect", "smooth"): ("smooth", _float_range(0.0, 0.5)),
+    ("detect", "shift"): ("shift", _float_range(0.0, 10.0)),
+    ("detect", "brighter"): ("brighter", _brighter),
     ("detect", "tolerance"): ("tolerance", _float_range(0.5, 20)),
     ("detect", "visibility"): ("visibility", _float_range(0.05, 0.95)),
     ("detect", "min_width"): ("min_width", _float_range(0.0, 0.5)),
@@ -301,6 +308,8 @@ SCHEMA = {
     ("network", "max_subscribers"): ("max_subscribers", _int_range(1, 64)),
     ("service", "data_dir"): ("data_dir", _path),
     ("service", "run_dir"): ("run_dir", _path),
+    ("simulate", "width"): ("sim_width", _even_size(64, 4096)),
+    ("simulate", "height"): ("sim_height", _even_size(64, 4096)),
     ("simulate", "fps"): ("sim_fps", _float_range(1, 240)),
     ("simulate", "line"): ("sim_line", parse_line),
     ("simulate", "intensity"): ("sim_intensity", _float_range(0.0, 1.0)),

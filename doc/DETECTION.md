@@ -7,24 +7,26 @@ un **plan** qui part du laser et coupe le sol le long de la ligne. Tout objet
 qui traverse ce plan (le pied du joueur) intercepte la lumière :
 
 - au sol, la ligne **disparaît** à cet endroit (ombre) ;
-- la lumière tombe sur la chaussure, **plus haut** que le sol ; une caméra
-  qui ne regarde pas dans le plan du laser la voit **décalée** par rapport à
-  la ligne (parallaxe).
+- la lumière tombe sur la chaussure : selon la géométrie, la caméra la voit
+  **décalée** par rapport à la ligne (parallaxe), ou **plus forte** à la
+  même place (le bout de la chaussure, face au laser, renvoie plus de
+  lumière vers la caméra que le sol).
 
 La caméra filme la ligne. Le service la découpe en échantillons tous les
 `step` pixels et, autour de chacun, lit une courte fenêtre de
 2 × `search` + 1 pixels **en travers** de la ligne. Chaque fenêtre est
-moyennée avec celles de ses voisins le long de la ligne (`smooth`, 3 par
-défaut) : la ligne s'y additionne au même endroit, le bruit du capteur
-s'y moyenne. Calibrée sans personne, chaque fenêtre montre un pic lumineux
-à une position connue (le **décalage de référence**) avec un **contraste**
-connu (pic moins la **médiane** de la fenêtre : la lumière ambiante
-s'annule).
+moyennée avec celles de ses voisines le long de la ligne (`smooth`, une part
+de la ligne : 8 % par défaut, environ 5 cm d'une ligne de 60 cm). Calibrée
+sans personne, chaque fenêtre donne une **position de référence** de la
+ligne, au dixième de pixel (barycentre de sa lumière), et une **lumière de
+référence** : toute la lumière de la ligne au-dessus de la **médiane** de la
+fenêtre (le sol), sommée sur ± `tolerance` pixels autour de sa position.
 
-Dans l'image courante, le pic est cherché à ± `tolerance` pixels de sa
-position de référence. L'échantillon est **coupé** si son contraste y tombe
-sous `visibility` × référence : ligne masquée (ombre), ou lumière partie
-plus loin, sur la chaussure.
+Dans l'image courante, un échantillon est **coupé** si sa lumière tombe sous
+`visibility` × référence (ombre, ou lumière partie plus loin sur la
+chaussure), monte au-dessus de `brighter` × référence (lumière renvoyée par
+le bout de la chaussure), ou si la ligne s'est déplacée de plus de `shift`
+pixel.
 
 Un tronçon d'échantillons coupés d'au moins `min_width` de la ligne est un
 **franchissement** (`crossed`). Plus de `max_width` de la ligne coupée d'un
@@ -34,22 +36,38 @@ parasite isolé.
 
 Le service ne lit que les **photosites rouges** de la mosaïque de Bayer
 (un par cellule 2 × 2), en brut, sans ISP : le laser rouge y garde tout son
-contraste, et la lecture coûte un accès mémoire par pixel. Toutes les
-grandeurs en pixels de ce document sont dans ce « plan rouge » (demi
-résolution : 320 × 240 pour des images 640 × 480).
+contraste. Toutes les grandeurs en pixels de ce document sont dans ce « plan
+rouge » (demi-résolution : 960 × 540 en mode 1920 × 1080).
 
-Coût mesuré sur le PC de développement : **0,22 ms par image** pour 130
-échantillons avec `smooth = 3` (0,12 ms sans). Sur le Cortex-A76 de la
-ROCK 5C, compter quelques fois plus (non mesuré) : quelques pour cent d'un
-cœur à 30 i/s.
+Coût : 0,14 ms par image sur le PC pour une ligne de 97 échantillons ;
+**36 % d'un cœur** Cortex-A76 sur la carte à 30 i/s en 1920 × 1080, tout
+compris (capture et détection ; 11 % en 640 × 480 avec la 0.2.0).
 
-Pourquoi la médiane et la recherche près de la référence : la première
-version prenait le pic de toute la fenêtre moins son minimum. **En
-simulation**, avec un bruit proche de celui de la carte, le pic sautait
-sur un pixel de bruit (faux franchissements), et une ligne masquée gardait
-un « contraste » de bruit presque normal (pied manqué). Sur la carte, un
-`crossed` est resté affiché avec le laser de 5 mW ; sa cause n'a pas été
-analysée.
+### Pourquoi cette mesure (essais sur la borne)
+
+Chaque version est née d'un essai :
+
+1. **0.1.0** prenait le pixel le plus brillant de toute la fenêtre moins son
+   minimum. En simulation, avec un bruit proche de celui de la carte (laser
+   de 5 mW), le pic sautait sur du bruit (faux franchissements) et une ligne
+   masquée gardait un « contraste » de bruit presque normal (pied manqué).
+2. **0.2.0** cherchait le pic près de sa position calibrée et le comparait à
+   la médiane. Avec le laser de 20 mW et la mise au point faite (le
+   9/12/2026), la ligne ne faisait plus qu'une rangée d'épaisseur. En
+   640 × 480, le capteur **saute des rangées** (mode « regroupé 2×2 puis
+   sous-échantillonné ») : la ligne tombait parfois entre deux rangées lues.
+   Et même en 1296 × 972 (aucune rangée sautée), un même point de la ligne
+   variait d'un facteur 2 à 5 en quelques minutes, personne dans le faisceau
+   et rien n'ayant bougé, sans différence visible à l'œil : sans doute le
+   **chatoiement** (speckle, le grain qu'une lumière laser fait sur un sol
+   rugueux, qui change à la moindre variation du laser ; diagnostic non
+   prouvé). La référence figée finissait en `crossed` permanent.
+3. **0.3.0** (cette version) : mode 1920 × 1080, lumière sommée en travers
+   de la ligne au lieu du pixel le plus brillant, moyenne le long de la
+   ligne, référence qui suit les variations lentes, position au dixième de
+   pixel. Le seuil `brighter` vient d'une mesure : la pointe 3 cm au-delà
+   de la ligne ne déplaçait la lumière que d'un tiers de pixel au plus,
+   mais la rendait 2 à 4 fois plus forte sur 7 à 8 cm de ligne.
 
 ## 2. Mise en place physique
 
@@ -58,9 +76,10 @@ analysée.
 Le laser est sur la borne, à environ 75 cm du sol, et projette la ligne à
 2,43 m devant la cible : il est à 2,54 m de la ligne, et son faisceau
 arrive au sol sous 17°. Le plan du laser descend de la borne jusqu'à la
-ligne : un pied qui dépasse la ligne entre sous ce plan et y fait de
-l'ombre, et la ligne disparaît au sol à cet endroit. C'est surtout cette
-ombre que la détection voit.
+ligne. Un pied qui dépasse la ligne entre sous ce plan : la lumière tombe
+sur le bout de la chaussure, et la ligne disparaît au sol derrière lui.
+Un pied posé juste derrière la ligne, sans la dépasser, n'intercepte rien :
+tous les rayons s'arrêtent sur la ligne.
 
 **Ouverture du faisceau.** Longueur de la ligne à 2,54 m selon l'angle :
 
@@ -86,89 +105,90 @@ autour de la sortie.
 67 cm), allumé par le jeu seulement pendant les lancers ; la ligne qui
 apparaît montre au joueur qu'il peut lancer. Par la même estimation,
 environ 5 mW dans la pupille à 10 cm : à la frontière entre 3R et 3B,
-d'où l'importance de la classe annoncée et du capot. Côté détection, il
-faut environ 3 fois la lumière du laser d'essai avec les réglages par
-défaut (§ 6, en simulation). 20 mW, c'est 4 fois sa puissance ; le gain
-réel dépend de l'ouverture du laser d'essai (inconnue : plus elle était
-large, plus on gagne), de la distance et de l'angle au sol. À mesurer sur
-la borne.
+d'où l'importance de la classe annoncée et du capot. Mesuré sur la borne
+(9/12/2026), mise au point faite : ligne environ 100 fois au-dessus du
+bruit du capteur, très au-delà du minimum (§ 6).
 
 ### Caméra
 
-- **Parallaxe obligatoire.** La caméra ne doit pas regarder dans le plan du
-  laser, sinon la lumière renvoyée par la chaussure retombe exactement sur
-  la ligne et le pied devient invisible (un test le documente :
-  `test_light_sent_back_in_place_is_invisible`). Avec le laser sur la borne,
-  une caméra plus haut sur la borne, qui voit la ligne en plongée, convient.
-- Décalage visible sur la chaussure : il doit dépasser `tolerance` (2 px)
-  dès quelques centimètres de hauteur. Avec la caméra à 1 m de la ligne et
-  640 × 480, un pixel du plan rouge vaut environ 3–5 mm au sol ; une semelle
-  de 2 cm de haut décale déjà la lumière de plusieurs pixels si la caméra
-  voit le plan sous un angle franc.
-- La ligne doit **traverser une bonne partie de l'image** (au moins 15 %,
-  idéalement de bord à bord avec une marge) : plus d'échantillons, meilleure
-  résolution de position.
+- **Mode 1920 × 1080** (défaut) : le centre du capteur en pleine résolution
+  (74 % × 56 % du champ complet), sans regroupement ni rangée sautée,
+  30 i/s. La ligne doit tenir dans ce centre : le vérifier avec
+  `udg-throw-line-preview --mode 1920x1080`. Sur la borne, la ligne de
+  60 cm y couvre environ 17 % de la largeur, soit 0,3 cm par point au sol
+  (contre 1,4 cm en 640 × 480).
+- **Cadrage** : plus la ligne couvre l'image, plus il y a de points par
+  centimètre : meilleure résolution, et plus de grains de chatoiement dans
+  chaque moyenne. Rapprocher la caméra ou prendre un objectif au champ plus
+  étroit si possible.
+- **Mise au point** : avec `udg-throw-line-preview` (§ 3). Une ligne
+  parfaitement fine (une rangée) est la plus sensible au chatoiement ; la
+  mesure par somme en travers et la moyenne le long de la ligne le
+  compensent. Une caméra légèrement floue (ligne sur 3 à 5 rangées) n'a pas
+  été essayée.
+- **Parallaxe** : la caméra ne doit pas regarder dans le plan du laser,
+  sinon la lumière renvoyée par la chaussure retombe exactement sur la
+  ligne (un test le documente : `test_light_sent_back_in_place_is_invisible`).
+  Sur la borne, la caméra voit la ligne presque dans ce plan : la pointe à
+  3 cm ne déplaçait la lumière que d'un tiers de pixel. Elle a été vue par
+  le seuil `brighter`, pas par le décalage. Une caméra placée plus haut
+  au-dessus du laser verrait mieux le décalage.
 - Une ligne **plutôt horizontale** ou **plutôt verticale** dans l'image
   convient (le service essaie les deux) ; l'image peut être retournée
   (`hflip`, `vflip`), seul le sens de `pos` change.
 - Un **filtre passe-bande** à la longueur d'onde du laser (650 nm) devant
   l'objectif rend la détection indifférente à l'éclairage de la salle. Il
   doit couvrir tout l'objectif (sinon seul un disque au centre de l'image
-  reste visible, comme au premier essai). Derrière le filtre, l'image est
-  sombre : exposition au maximum (`exposure = max`, défaut), gain à
-  monter. Sans filtre, au contraire, exposition courte pour ne voir que le
-  laser.
+  reste visible, comme au premier essai). Avec le 20 mW derrière le filtre,
+  le gain 1× (défaut) suffit ; le gain 2× saturait la ligne en
+  1920 × 1080.
 - Les Pi Camera v1.3 standard ont un filtre infrarouge qui coupe vers
-  650 nm, juste sur la longueur d'onde du laser ; une version « NoIR »
-  recevrait plus de lumière (le passe-bande arrête le reste). Non vérifié
-  sur le module de la borne.
+  650 nm ; une version « NoIR » recevrait plus de lumière. Non vérifié sur
+  le module de la borne.
 - Sol : un sol mat et clair renvoie mieux le laser qu'un sol brillant
   (reflet spéculaire hors de la caméra) ou noir.
 
 ## 3. Réglage pas à pas (sur la borne)
 
-```sh
-systemctl status udg-throw-line
-udg-throw-line laser on
-udg-throw-line snapshot
-# depuis le PC : scp root@<borne>:/run/udg-throw-line/snapshot.bmp .
-```
+1. **Cadrage et mise au point** : arrêter ce qui occupe la caméra et
+   l'écran, puis lancer l'aperçu sur l'écran HDMI :
 
-1. **Cadrage** : sur la capture, la ligne laser doit être nette, entière,
-   loin des bords.
-2. **Exposition** : par défaut 30 images/s et exposition maximale (33 ms).
-   Derrière le filtre, monter le gain : `udg-throw-line camera gain=200`,
-   nouvelle capture, recommencer (`camera` sans argument affiche les
-   valeurs ; `camera fps=20 exposure=max` allonge encore l'exposition).
-   Viser une ligne bien visible (pas saturée en blanc) sur un fond sombre ;
-   un laser puissant sans filtre se règle à l'inverse, en raccourcissant
-   l'exposition (`camera exposure=300`). La capture est étirée jusqu'à × 16
-   quand l'image est sombre : un fond « noir » sur la capture est normal.
-   Reporter les valeurs dans `/data/udg-throw-line/udg-throw-line.conf` :
-
-   ```ini
-   [camera]
-   gain = 200
+   ```sh
+   systemctl stop udg-throw-line udg-game udg-recovery udg-weston
+   udg-throw-line-preview --mode 1920x1080     # Ctrl-C pour quitter
    ```
 
-   puis `systemctl restart udg-throw-line`.
+   À gauche l'image entière (le cadre jaune montre la zone agrandie à
+   droite), en bas deux barres : NETTETE (tourner l'objectif jusqu'à la
+   barre la plus longue, la marque blanche est le meilleur score vu) et
+   CADRAGE (part de la largeur couverte par la ligne). Par défaut l'aperçu
+   utilise le mode 2592 × 1944 (champ complet, 15 i/s) ; la netteté dépend
+   du mode, ne comparer que des valeurs prises dans le même. Puis
+   redémarrer ce qui a été arrêté.
+2. **Exposition** : par défaut 30 images/s, exposition maximale (33 ms),
+   gain 1×. `udg-throw-line snapshot` puis copier
+   `/run/udg-throw-line/snapshot.bmp` sur le PC : la ligne doit être bien
+   visible sans être blanche. Sinon `udg-throw-line camera gain=32` (ou
+   `exposure=600` pour baisser), nouvelle capture ; reporter les valeurs
+   dans `/data/udg-throw-line/udg-throw-line.conf` (`[camera]`) puis
+   `systemctl restart udg-throw-line`.
 3. **Calibration**, personne sur la ligne : `udg-throw-line calibrate`.
-   Réponse attendue : `usable` proche de `samples`, `contrast` au moins
-   0,1 (fraction de la pleine échelle). Une nouvelle capture montre les
-   points verts de part et d'autre de toute la ligne ; des points magenta
-   signalent des parties non surveillées (trop sombres, reflet…).
+   Réponse attendue : `usable` égal ou proche de `samples`. Une nouvelle
+   capture montre les points verts de part et d'autre de toute la ligne ;
+   des points magenta signalent des parties non surveillées.
 4. **Essai** : `udg-throw-line watch`, puis franchir la ligne à plusieurs
-   endroits, pied posé et pied levé. Chaque passage doit donner
-   `state=crossed` puis `state=clear`.
+   endroits, un geste à la fois. Chaque passage doit donner
+   `state=crossed` puis `state=clear`. Laisser aussi tourner plusieurs
+   minutes sans personne : aucune alerte ne doit sortir.
 5. Si la recherche automatique échoue (message `no laser line found`), la
    capture montre où est la ligne : l'imposer avec
    `udg-throw-line calibrate line=x0,y0,x1,y1` (coordonnées normalisées,
    0–1, mesurées sur la capture : x = colonne / largeur, y = ligne / hauteur).
 
 À refaire seulement si la caméra, le laser ou le mode caméra (taille,
-retournements) changent ; la calibration est liée à ce mode et le service
-refuse une calibration faite dans un autre (journal :
-`calibration not used (made for …)`).
+retournements) changent ; la calibration est liée à ce mode, à `step` et à
+la moyenne, et le service refuse une calibration faite autrement (journal :
+`calibration not used (…)`).
 
 ## 4. Calibration : ce que fait le service
 
@@ -181,37 +201,43 @@ refuse une calibration faite dans un autre (journal :
 2. Recherche de la ligne : un pic par colonne (ou par rangée), puis un
    ajustement de droite robuste (droites candidates passant par des paires
    de points, celle qui a le plus de points proches, affinée par moindres
-   carrés). Contrôles : assez de points, étendue d'au moins 15 % de
-   l'image, au moins la moitié de la longueur visible. Les extrémités sont
-   rognées de `margin` échantillons.
+   carrés). Les points clairsemés aux extrémités (taches de la scène
+   alignées par hasard sur le prolongement de la ligne) sont retirés ; un
+   trou à l'intérieur de la ligne reste. Contrôles : assez de points,
+   étendue d'au moins 10 % de l'image, au moins la moitié de la longueur
+   visible. Les extrémités sont rognées de `margin` échantillons.
+   En 1920 × 1080 sur la borne, la recherche automatique a trouvé la ligne
+   sans images laser éteint (83 échantillons sur 83 utilisables), là où
+   elle échouait en 640 × 480.
 3. Référence : la position de la ligne dans chaque fenêtre est la médiane,
    sur les images, de la position du pic ; puis chaque échantillon est
    mesuré sur chaque image près de cette position (le même code que la
-   détection). Il est écarté (« mort ») si son contraste est sous
+   détection). Il est écarté (« mort ») si sa lumière est sous
    `min_contrast`, s'il ne dépasse pas `snr` fois la texture du sol laser
-   éteint, si la ligne est au bord de la fenêtre, ou si son contraste varie
+   éteint, si la ligne est au bord de la fenêtre, ou si sa lumière varie
    trop d'une image à l'autre (écart type au-delà de (1 − `visibility`) / 2
-   de la moyenne : il passerait sous le seuil tout seul de temps en temps).
-   Il faut au moins `min_usable` (60 %) d'échantillons utilisables : un
-   échec « only N% of the line is usable » sur une ligne visible veut dire
-   une ligne trop faible pour le bruit du capteur.
+   de la moyenne). Il faut au moins `min_usable` (60 %) d'échantillons
+   utilisables.
 
 Pendant la surveillance, la référence suit lentement (`adapt`) les
-variations douces (laser qui chauffe, lumière qui change, caméra qui bouge
-d'un pixel), seulement sur les images où la ligne est entière et seulement
-pour les échantillons intacts : un pied immobile n'est jamais appris. Le
-contraste de référence reste entre 0,5 × et 2 × la valeur calibrée.
+variations douces (chatoiement qui dérive, laser qui chauffe, lumière qui
+change, caméra qui bouge d'un pixel), seulement sur les images où la ligne
+est entière et seulement pour les échantillons intacts : un pied immobile
+n'est jamais appris. La lumière de référence reste entre 0,3 × et 3 × la
+valeur calibrée.
 
 ## 5. Paramètres (`[detect]`)
 
 | Clé | Défaut | Effet |
 |---|---|---|
 | `step` | 2 | pixels entre deux échantillons ; plus petit = plus fin, plus coûteux |
-| `search` | 6 | demi-fenêtre en travers ; doit couvrir le tremblement de la ligne mais rester plus court que le décalage sur une chaussure |
-| `smooth` | 3 | échantillons moyennés le long de la ligne (impair) ; aide une ligne faible seulement si `min_contrast` est baissé (§ 6), mais deux pieds séparés d'un seul échantillon se confondent ; 1 = sans |
-| `tolerance` | 2.0 | le pic est cherché à ± `tolerance` pixels de sa position calibrée ; au-delà, la lumière est « partie » |
-| `visibility` | 0.5 | contraste minimal relatif ; plus bas = moins sensible aux variations, mais une ombre partielle passe |
-| `min_width` | 0.02 | plus petit tronçon compté (2 % de la ligne : ~2 cm sur 1 m) |
+| `search` | 6 | demi-fenêtre en travers (la médiane y mesure le sol) |
+| `smooth` | 0.08 | part de la ligne moyennée autour de chaque échantillon (0 = sans) ; plus grand = plus stable face au chatoiement, mais deux pieds séparés de moins de la moitié de cette longueur se confondent |
+| `tolerance` | 2.0 | demi-largeur, en pixels, où la lumière de la ligne est sommée ; au-delà, la lumière est « partie » |
+| `shift` | 0.7 | déplacement de la ligne (pixels, au dixième près) qui coupe l'échantillon ; 0 = sans |
+| `visibility` | 0.4 | lumière minimale relative ; une ombre de pied laissait 5 à 30 % |
+| `brighter` | 2.0 | lumière maximale relative (0 = sans) ; la pointe à 3 cm donnait 2 à 4 fois plus |
+| `min_width` | 0.04 | plus petit tronçon compté (4 % de la ligne : ~2,4 cm sur 60 cm) |
 | `gap` | 1 | échantillons intacts tolérés dans un tronçon |
 | `max_width` | 0.6 | au-delà : `blocked` |
 | `confirm_frames` / `release_frames` | 2 / 5 | anti-rebond |
@@ -220,39 +246,60 @@ contraste de référence reste entre 0,5 × et 2 × la valeur calibrée.
 | `reverse_position` | no | sens de `pos` |
 
 Changer `step` ou `smooth` impose de recalibrer (le service refuse
-l'ancienne calibration) ; changer `search` aussi, en pratique.
+l'ancienne calibration) ; changer `search` ou `tolerance` aussi, en
+pratique.
 
-## 6. Limites connues
+## 6. Essais et limites connues
 
-- Pas de parallaxe, pas de détection (§ 2).
-- Un pied qui passe **au-dessus** du plan sans le couper (saut) n'est pas vu.
+**Essais sur la borne (9/12/2026, version 0.3.0, laser 20 mW toujours
+allumé, `backend = none`).** Mode 1920 × 1080, calibration automatique :
+83 échantillons sur 83. Deux minutes sans personne : aucune alerte. Images
+brutes rejouées dans le code de détection : la pointe 3 cm au-delà de la
+ligne, au milieu, est vue sur 16 images sur 16 (de 42 à 54 % de la ligne)
+avec `brighter = 2` ; 6 sur 16 avec 2,5 ; 1 sur 16 avec 3 ; 0 sur 16 sans
+ce seuil. Les 8 images sans pied du même enregistrement : aucune alerte.
+C'est un seul placement de pied et une demi-seconde d'images ; le seuil 2
+avait été choisi avant ce test. Avec la 0.2.0 en 640 × 480 : la pointe à
+10 cm coupait nettement la ligne, celle à 3 cm ne changeait rien de
+visible, et un pied posé 3 s sur la ligne n'avait donné qu'une alerte de
+0,5 s.
+
+**Limites :**
+
+- Pas de parallaxe, pas de décalage visible (§ 2) : seuls l'ombre et le
+  seuil `brighter` restent. Un pied dont le bout renvoie moins de lumière
+  que le sol (chaussure noire mate ?) et ne fait pas d'ombre visible
+  pourrait passer : non essayé.
+- Un pied qui reste **au-dessus** du plan du laser sans le couper (pied
+  levé au-dessus de la ligne) n'est pas vu : près de la ligne, ce plan n'est
+  qu'à quelques millimètres du sol.
+- **Chatoiement** : un même point de la ligne peut varier d'un facteur 2 à
+  5 en quelques minutes. Moyennes sur 3 minutes en 1920 × 1080 (un point
+  sur quatre seulement) : pire baisse 0,43 de la valeur de départ sur 5 cm,
+  0,57 sur 10 cm, 0,99 sur 20 cm. La moyenne `smooth` et le suivi `adapt`
+  sont là pour ça ; leur efficacité sur une longue durée reste à vérifier
+  (essai de plusieurs minutes sans personne, avec le seuil `brighter`).
 - Lumière ambiante très changeante dans le rouge (soleil direct sur la
   ligne) : `adapt` absorbe les variations lentes, pas un flash ; d'où le
-  filtre passe-bande recommandé.
+  filtre passe-bande.
 - La latence dépend de la cadence : à 30 i/s, `crossed` part environ
-  2 images après le contact (~70 ms + latence du pilote), bien moins que
-  la durée d'un lancer.
-- **Luminosité minimale du laser.** Mesuré sur la carte le 26/11/2026 avec
-  un laser ligne de 5 mW, filtre 650 nm (bande de 40 nm), 30 i/s,
-  exposition maximale, gain 400 : ligne à ~20 points au-dessus du fond (sur
-  1023), bruit du capteur ~9 sur une image (~6 dans le noir). Avec la
-  0.1.0, la recherche automatique a échoué ; une calibration imposée (à
-  60 i/s, gain 500) a donné un `crossed` persistant, sans personne sur la
-  ligne a priori. En simulation (`floor_noise = 0.012`, écart type ~7),
-  5 tirages neufs, 120 images vides et 20 avec un pied par tirage
-  (calibrations acceptées ; images non « clear » ; pieds vus) :
+  2 images après le contact (~70 ms + latence du pilote).
+- **Luminosité minimale du laser** (simulation, `floor_noise = 0.012`, bruit
+  proche de celui mesuré sur la carte avec le laser de 5 mW, 5 tirages
+  neufs, 120 images vides et 20 avec un pied de 8 % de la ligne par tirage ;
+  calibrations acceptées ; images non « clear » ; pieds vus), mesure 0.3.0 :
 
-  | Ligne / laser d'essai | `min_contrast` 0,04 (défaut), `smooth` 1 ou 3 | 0,005, `smooth = 1` | 0,005, `smooth = 3` |
+  | Ligne / laser de 5 mW | `min_contrast` 0,04 (défaut) | 0,005, `smooth = 0` | 0,005, `smooth = 0.08` |
   |---|---|---|---|
-  | × 1 | refusée 5/5 | refusée 5/5 | 2/5 ; 22/240 ; 31/40 |
-  | × 1,5 | refusée 5/5 | refusée 5/5 | 5/5 ; 12/600 ; 92/100 |
-  | × 2 | refusée 5/5 | 5/5 ; 20/600 ; 94/100 | 5/5 ; 1/600 ; 100/100 |
+  | × 1 | refusée 5/5 | refusée 5/5 | 5/5 ; 0/600 ; 78/100 |
+  | × 1,5 | refusée 5/5 | 2/5 ; 16/240 ; 32/40 | 5/5 ; 0/600 ; 94/100 |
+  | × 2 | refusée 5/5 | 5/5 ; 1/600 ; 93/100 | 5/5 ; 0/600 ; 97/100 |
   | × 3 | 5/5 ; 0/600 ; 100/100 | 5/5 ; 0/600 ; 100/100 | 5/5 ; 0/600 ; 100/100 |
 
-  Avec les réglages par défaut, il faut donc environ **3 fois** le laser
-  d'essai. 600 images ne font que 20 s : 0/600 n'exclut pas une image en
-  fausse alerte sur 200 (avant l'anti-rebond). Le modèle est simple (bruit
-  uniforme, sol fixe) : ce n'est qu'un ordre de grandeur. Un premier chiffre
-  de 1,5 fois venait d'un balayage de 15 combinaisons (luminosité ×
-  `smooth`) jugé sur les mêmes tirages, après plusieurs essais de mesure et
-  de niveau de bruit ; ces tirages neufs ne l'ont pas confirmé.
+  Avec les réglages par défaut, il faut environ 3 fois la lumière du laser
+  de 5 mW ; le 20 mW mis au point en donne bien plus (§ 2). 600 images ne
+  font que 20 s, et le modèle est simple (bruit uniforme, sol fixe, pas de
+  chatoiement) : un ordre de grandeur seulement. Un premier chiffre de
+  1,5 fois (0.2.0) venait d'un balayage jugé sur les mêmes tirages que ceux
+  utilisés pour développer la mesure ; des tirages neufs ne l'avaient pas
+  confirmé.

@@ -94,10 +94,13 @@ class Probe:
     frame). Taking the maximum of a noisy window first and
     averaging afterwards would not do it: the maximum picks the noise.
 
-    The cost is resolution along the line: a gap narrower than about half
-    the smoothing span no longer falls below `visibility`. With the default
-    3 samples of 2 pixels, a 2-sample gap (4 red pixels, under 1 % of a
-    full-width line) still does, and a foot spans several times that.
+    It also averages laser speckle: on the board, single points of the line
+    drifted by a factor 2 to 5 within minutes while averages over 5 / 10 /
+    20 cm of line dropped to 0.43 / 0.57 / 0.99 of their first value at
+    worst. The cost is resolution along the line: a gap narrower than about
+    half the smoothing span no longer falls below `visibility`. [detect]
+    smooth is a fraction of the line (smooth_samples()), 8 % by default:
+    about 5 cm of a 60 cm line, half a shoe.
 
     Every sample inside the image within reach takes part, whether it is
     itself measured or not, so the profile of a sample is the same during
@@ -179,13 +182,36 @@ class Probe:
                 peak = max(profile)
                 append_o(profile.index(peak) - s)
                 append_c((peak - sorted(profile)[s]) / count)
-        else:
-            for profile, count, (a, b) in zip(profiles, counts, bounds):
-                local = profile[a:b]
-                peak = max(local)
-                append_o(a + local.index(peak) - s)
-                append_c((peak - sorted(profile)[s]) / count)
+            return offsets, contrasts
+        # Near the line: all of its light above the floor across the slice
+        # (not the brightest pixel alone) and its centroid, to a fraction of
+        # a pixel. A focused line is one or two rows thin; laser speckle and
+        # sub-pixel moves shift its light between those rows from frame to
+        # frame and minute to minute (measured on the board), which the
+        # peak follows and the sum does not. The centroid is what the light
+        # caught by a shoe changes first: a toe 3 cm over the line moved it
+        # by half a 640x480 pixel and left the brightness as it was.
+        for profile, count, (a, b) in zip(profiles, counts, bounds):
+            floor = sorted(profile)[s]
+            total = moment = 0
+            for k in range(a, b):
+                excess = profile[k] - floor
+                if excess > 0:
+                    total += excess
+                    moment += k * excess
+            append_o(moment / total - s if total > 0 else (a + b - 1) / 2 - s)
+            append_c(total / count)
         return offsets, contrasts
+
+
+def smooth_samples(fraction, n):
+    """Odd number of samples averaged for [detect] smooth = `fraction` of a
+    line of n samples (1 = no averaging). A fraction keeps the averaged
+    length on the floor the same whatever the framing and the resolution."""
+    count = int(fraction * n + 0.5)
+    if count <= 1:
+        return 1
+    return count if count % 2 else count + 1
 
 
 def search_bounds(search, offsets, tolerance):
@@ -230,12 +256,24 @@ class Detector:
             raise GeometryError("no usable sample on the calibrated line")
         self.geometry = geometry
         self.ids = ids
-        self.probe = Probe(geometry, ids, cfg.smooth)
+        self.smooth = smooth_samples(cfg.smooth, geometry.n)
+        self.probe = Probe(geometry, ids, self.smooth)
         self.ref_offsets = [float(offsets[i]) for i in ids]
         self.ref_contrasts = [float(contrasts[i]) for i in ids]
         self._initial = list(self.ref_contrasts)
         self.visibility = cfg.visibility
         self.tolerance = cfg.tolerance
+        # A line that moved by more than `shift` (a fraction of a pixel, the
+        # centroid is that precise with the 20 mW laser: 0.02-0.17 px of
+        # jitter at 640x480) breaks the sample even if its light is all
+        # still there: the light on a toe barely over the line.
+        self.shift = cfg.shift
+        # Light that grows well above the reference breaks the sample too:
+        # on the board, a toe 3 cm over the line sent 2 to 4 times more of
+        # the line's light to the camera (its front faces the laser) at the
+        # very place of the line, neither dimmer nor moved by more than a
+        # third of a pixel at 1920x1080.
+        self.brighter = cfg.brighter
         # The peak is only looked for within `tolerance` of where the line
         # is (reference offset). A light that moved further (onto a shoe)
         # leaves that place dark, which is what breaks the sample. Taking
@@ -266,7 +304,10 @@ class Detector:
         offsets, contrasts = self.probe.measure(view, self._bounds)
         vis = self.visibility
         ref_c = self.ref_contrasts
-        broken = [c < vis * rc for c, rc in zip(contrasts, ref_c)]
+        limit = self.shift or float("inf")
+        high = self.brighter or float("inf")
+        broken = [c < vis * rc or c > high * rc or abs(o - ro) > limit
+                  for o, c, ro, rc in zip(offsets, contrasts, self.ref_offsets, ref_c)]
         count = broken.count(True)
         coverage = count / len(broken)
         runs = []
@@ -302,10 +343,13 @@ class Detector:
         return self.last
 
     def _adapt(self, offsets, contrasts, broken):
-        """Slow tracking of the reference (laser warming up, light level,
-        a camera that settles by a pixel), only on frames where the line is
-        clear and only for intact samples, so a foot is never learned.
-        Contrast stays within 0.5x..2x of the calibrated value."""
+        """Slow tracking of the reference (laser speckle drifting, laser
+        warming up, light level, a camera that settles by a pixel), only on
+        frames where the line is clear and only for intact samples, so a
+        foot is never learned. Contrast stays within 0.3x..3x of the
+        calibrated value: on the board, single points of the line drifted by
+        a factor 2 to 5 over minutes with nothing moving (laser speckle),
+        which the first bounds (0.5x..2x) could not follow."""
         a = self.adapt_rate
         ref_o = self.ref_offsets
         ref_c = self.ref_contrasts
@@ -315,7 +359,7 @@ class Detector:
                 continue
             ref_o[j] += a * (offsets[j] - ref_o[j])
             c = ref_c[j] + a * (contrasts[j] - ref_c[j])
-            ref_c[j] = min(2.0 * initial[j], max(0.5 * initial[j], c))
+            ref_c[j] = min(3.0 * initial[j], max(0.3 * initial[j], c))
         self._update_bounds()
 
 

@@ -67,7 +67,7 @@ Détails :
 ### `status`
 
 ```
-ok status laser=on laser_wanted=on output=led:udg-laser camera=streaming source=v4l2:/dev/video0,GB10,640x480,GBRG,raw16 fps=30.0 frames=12345 exposure=986 gain=200 calibrated=yes line=0.0953,0.6187,0.9047,0.5513 samples=130 usable=128 watching=yes state=clear coverage=0.00 crossings=3 subscribers=1
+ok status laser=on laser_wanted=on output=led:udg-laser camera=streaming source=v4l2:/dev/video0,GB10,1920x1080,GBRG,raw16 fps=30.0 frames=12345 exposure=1123 gain=16 calibrated=yes line=0.0953,0.6187,0.9047,0.5513 samples=130 usable=128 watching=yes state=clear coverage=0.00 crossings=3 subscribers=1
 ```
 
 - `laser` : état réel de la sortie ; `laser_wanted` : état demandé ;

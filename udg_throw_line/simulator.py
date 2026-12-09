@@ -41,10 +41,10 @@ class SimCamera:
         self.cfg = cfg
         self.laser = laser
         self.fps = cfg.sim_fps
-        self.fmt = FrameFormat(cfg.width, cfg.height, 2 * cfg.width, "raw16", "BGGR", 1023)
+        self.fmt = FrameFormat(cfg.sim_width, cfg.sim_height, 2 * cfg.sim_width, "raw16", "BGGR", 1023)
         self.state = "stopped"
         self.reason = ""
-        self.signature = "%dx%d SIM hflip=%d vflip=%d" % (cfg.width, cfg.height, cfg.hflip, cfg.vflip)
+        self.signature = "%dx%d SIM hflip=%d vflip=%d" % (cfg.sim_width, cfg.sim_height, cfg.hflip, cfg.vflip)
         self.controls = {"exposure": 1000, "gain": 32}
         self.feet = []          # [t_from, t_to, until, shoe pixel list]
         self.sequence = 0

@@ -43,6 +43,42 @@ class GeometryTest(unittest.TestCase):
         with self.assertRaises(GeometryError):
             LineGeometry(self.fmt, (0.5, 0.5, 0.51, 0.5), step=2, search=6)
 
+    def test_smooth_samples(self):
+        from udg_throw_line.detection import smooth_samples
+        self.assertEqual([smooth_samples(0.08, n) for n in (19, 95, 130)], [3, 9, 11])
+        self.assertEqual((smooth_samples(0, 130), smooth_samples(0.004, 130)), (1, 1))
+
+
+class MeasureTest(unittest.TestCase):
+    """Light summed across the line and its sub-pixel centroid."""
+
+    def measure(self, profile):
+        from udg_throw_line.frame import FrameFormat
+        fmt = FrameFormat(64, 64, 128, "raw16", "BGGR", 1023)
+        words = [20] * (64 * 64)
+        for u in range(32):                       # red photosites of red rows 10..16
+            for k, value in enumerate(profile):
+                words[fmt.index(u, 10 + k)] += value
+        frame = frame_from_bytes(fmt, bytes(b for w in words for b in (w & 0xFF, w >> 8)))
+        geometry = LineGeometry(fmt, ((0.5 + 2) / 32, (13 + 0.5) / 32, (0.5 + 28) / 32, (13 + 0.5) / 32), 2, 6)
+        probe = Probe(geometry, range(geometry.n))
+        try:
+            return probe.measure(frame.view, [(4, 9)] * geometry.n)   # rows 11..15 around row 13
+        finally:
+            frame.release()
+
+    def test_a_line_split_over_two_rows_keeps_its_light(self):
+        offsets, single = self.measure([0, 0, 0, 200, 0, 0, 0])
+        self.assertTrue(all(o == 0 for o in offsets))
+        self.assertTrue(all(c == 200 for c in single))
+        offsets, split = self.measure([0, 0, 0, 100, 100, 0, 0])
+        self.assertEqual(split, single)                    # the peak alone would halve
+        self.assertTrue(all(abs(o - 0.5) < 1e-9 for o in offsets))
+
+    def test_centroid_to_a_fraction_of_a_pixel(self):
+        offsets, _ = self.measure([0, 0, 0, 150, 50, 0, 0])
+        self.assertTrue(all(abs(o - 0.25) < 1e-9 for o in offsets))
+
 
 class DetectorTest(unittest.TestCase):
     @classmethod
@@ -111,45 +147,47 @@ class DetectorTest(unittest.TestCase):
 
     def test_close_feet_merge_with_gap(self):
         feet = [(0.40, 0.06, 8), (0.48, 0.06, 8)]     # 3 intact samples apart
-        merged = evaluate(self.detector(gap=3), self.fmt, self.frame(feet=feet))
-        split = evaluate(self.detector(gap=0), self.fmt, self.frame(feet=feet))
+        merged = evaluate(self.detector(gap=3, smooth=0), self.fmt, self.frame(feet=feet))
+        split = evaluate(self.detector(gap=0, smooth=0), self.fmt, self.frame(feet=feet))
         self.assertEqual(len(merged.runs), 1)
         self.assertEqual(len(split.runs), 2)
 
-    def test_smoothing_closes_a_one_sample_gap(self):
+    def test_smoothing_closes_a_short_gap(self):
         # The documented cost of [detect] smooth: one intact sample between
-        # two broken stretches averages with two broken neighbours.
+        # two broken stretches averages with broken neighbours.
         feet = [(0.40, 0.06, 8), (0.465, 0.06, 8)]     # ~1 sample apart
-        smoothed = evaluate(self.detector(gap=0), self.fmt, self.frame(feet=feet))
-        single = evaluate(self.detector(gap=0, smooth=1), self.fmt, self.frame(feet=feet))
+        smoothed = evaluate(self.detector(gap=0, smooth=0.02), self.fmt, self.frame(feet=feet))   # 3 samples
+        single = evaluate(self.detector(gap=0, smooth=0), self.fmt, self.frame(feet=feet))
         self.assertEqual(len(smoothed.runs), 1)
         self.assertEqual(len(single.runs), 2)
         # ... while the extent of a foot is unchanged.
         foot = [(0.5, 0.06, 8)]
-        a = evaluate(self.detector(), self.fmt, self.frame(feet=foot)).largest
-        b = evaluate(self.detector(smooth=1), self.fmt, self.frame(feet=foot)).largest
+        a = evaluate(self.detector(smooth=0.02), self.fmt, self.frame(feet=foot)).largest
+        b = evaluate(self.detector(smooth=0), self.fmt, self.frame(feet=foot)).largest
         self.assertEqual(a, b)
 
     def test_dim_line_in_sensor_noise(self):
         """Regression test on fixed noise draws, NOT a brightness threshold.
         Floor noise +/-12 counts (sd ~7, between the ~6 and ~9 measured on
         the board), line 1.5 times the 5 mW laser's ~20 counts, min_contrast
-        lowered from 0.04 to 0.005. This brightness was the first to pass
-        with smooth = 3 among 15 combinations tried on these same draws; on
-        5 fresh draws it gave 12 non-clear frames out of 600 and 92 feet out
-        of 100 (doc/DETECTION.md, section 6)."""
+        lowered from 0.04 to 0.005, no laser-off frames (laser not
+        switchable). These draws were used while the measure was developed;
+        5 other draws gave, with the 0.3.0 measure and smooth = 0.08, no
+        non-clear frame out of 600 and 94 feet out of 100
+        (doc/DETECTION.md, section 6)."""
         sim = dict(sim_intensity=0.03, sim_noise=0.0, sim_floor_noise=0.012)
         on, fmt = sim_frames(make_cfg(**sim), lit=True, count=8, seed=11)
         clear, _ = sim_frames(make_cfg(**sim), lit=True, count=40, start=7.0, seed=12)
         crossed, _ = sim_frames(make_cfg(**sim), lit=True, count=10, start=7.0, seed=13, feet=[(0.5, 0.08, 8)])
-        # No laser-off frames, as with [laser] backend = none on the board.
         with self.assertRaisesRegex(CalibrationError, "usable"):
-            compute(fmt, [], on, make_cfg(smooth=1, min_contrast=0.005, **sim), "sim")
-        cfg = make_cfg(smooth=3, min_contrast=0.005, **sim)
+            compute(fmt, [], on, make_cfg(smooth=0, min_contrast=0.005, **sim), "sim")
+        cfg = make_cfg(min_contrast=0.005, **sim)
         cal = compute(fmt, [], on, cfg, "sim")
+        self.assertEqual(cal.usable, cal.samples)
         detector = Detector(LineGeometry(fmt, cal.line, cfg.step, cfg.search), cal.offsets, cal.contrasts, cfg)
         self.assertEqual([evaluate(detector, fmt, data).cls for data in clear], ["clear"] * 40)
-        self.assertEqual([evaluate(detector, fmt, data).cls for data in crossed], ["crossed"] * 10)
+        # 9 of 10: one frame of this draw misses the foot (the fresh draws: 94 %).
+        self.assertEqual(sum(evaluate(detector, fmt, data).cls == "crossed" for data in crossed), 9)
 
     def test_blocked(self):
         result = evaluate(self.detector(), self.fmt, self.frame(feet=[(0.5, 0.8, 8)]))
@@ -178,17 +216,42 @@ class DetectorTest(unittest.TestCase):
             Detector(geometry, self.cal.offsets, [None] * geometry.n, cfg)
 
     def test_adaptation_is_bounded(self):
-        cfg = make_cfg(adapt=0.5)
+        cfg = make_cfg(adapt=0.5, brighter=0)     # 4x brighter would break every sample
         geometry = LineGeometry(self.fmt, self.cal.line, cfg.step, cfg.search)
         # Reference at a quarter of the real contrast: tracking pulls it up,
-        # but never beyond twice the calibrated value.
+        # but never beyond three times the calibrated value.
         quarter = [None if c is None else c / 4 for c in self.cal.contrasts]
         detector = Detector(geometry, self.cal.offsets, quarter, cfg)
         data = self.frame()
         for _ in range(30):
             evaluate(detector, self.fmt, data)
         for ref, initial in zip(detector.ref_contrasts, detector._initial):
-            self.assertAlmostEqual(ref, 2 * initial, places=6)
+            self.assertAlmostEqual(ref, 3 * initial, places=6)
+
+    def test_a_sub_pixel_move_breaks_the_line(self):
+        # The light caught by a toe barely over the line: all of it still
+        # there, a fraction of a pixel away. Reference moved by 1 pixel here.
+        moved = [None if o is None else o + 1.0 for o in self.cal.offsets]
+        cfg = make_cfg()
+        geometry = LineGeometry(self.fmt, self.cal.line, cfg.step, cfg.search)
+        result = evaluate(Detector(geometry, moved, self.cal.contrasts, cfg), self.fmt, self.frame())
+        self.assertEqual(result.cls, "blocked")
+        off = make_cfg(shift=0)
+        result = evaluate(Detector(geometry, moved, self.cal.contrasts, off), self.fmt, self.frame())
+        self.assertEqual(result.cls, "clear")
+
+    def test_a_much_brighter_line_breaks_too(self):
+        # The light a toe front sends back to the camera, at the line's own
+        # place: 2 to 4 times the floor's on the board. References at a
+        # third of the real light here.
+        third = [None if c is None else c / 3 for c in self.cal.contrasts]
+        cfg = make_cfg()
+        geometry = LineGeometry(self.fmt, self.cal.line, cfg.step, cfg.search)
+        result = evaluate(Detector(geometry, self.cal.offsets, third, cfg), self.fmt, self.frame())
+        self.assertEqual(result.cls, "blocked")
+        off = make_cfg(brighter=0)
+        result = evaluate(Detector(geometry, self.cal.offsets, third, off), self.fmt, self.frame())
+        self.assertEqual(result.cls, "clear")
 
     def test_no_adaptation_while_crossed(self):
         detector = self.detector(adapt=0.5)
