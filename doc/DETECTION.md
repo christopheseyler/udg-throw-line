@@ -121,11 +121,13 @@ bruit du capteur, très au-delà du minimum (§ 6).
   centimètre : meilleure résolution, et plus de grains de chatoiement dans
   chaque moyenne. Rapprocher la caméra ou prendre un objectif au champ plus
   étroit si possible.
-- **Mise au point** : avec `udg-throw-line-preview` (§ 3). Une ligne
-  parfaitement fine (une rangée) est la plus sensible au chatoiement ; la
-  mesure par somme en travers et la moyenne le long de la ligne le
-  compensent. Une caméra légèrement floue (ligne sur 3 à 5 rangées) n'a pas
-  été essayée.
+- **Mise au point** : caméra nette avec `udg-throw-line-preview` (§ 3),
+  mais **laser légèrement défocalisé**. Une ligne parfaitement fine (une
+  rangée) est la plus sensible au chatoiement. Essai du 9/12/2026 : laser
+  un peu défocalisé, la ligne passe d'une à deux rangées en 1920 × 1080,
+  son pic baisse de moitié, sa lumière totale de 20 %, et elle devient
+  bien plus stable (3,5 minutes sans personne, voir § 6). Une caméra floue
+  n'a pas été essayée.
 - **Parallaxe** : la caméra ne doit pas regarder dans le plan du laser,
   sinon la lumière renvoyée par la chaussure retombe exactement sur la
   ligne (un test le documente : `test_light_sent_back_in_place_is_invisible`).
@@ -264,6 +266,27 @@ avait été choisi avant ce test. Avec la 0.2.0 en 640 × 480 : la pointe à
 visible, et un pied posé 3 s sur la ligne n'avait donné qu'une alerte de
 0,5 s.
 
+**En direct (0.3.0, même jour)**, un geste à la fois, chacun tenu environ
+5 s. Laser net : 11,7 minutes sans personne sans alerte ; pointe à 3 cm au
+milieu vue deux fois (7,8 s et 5,1 s, de 42 à 56 % de la ligne) ; pointe à
+10 cm vue (8,2 s) ; pied posé à plat sur la ligne vu (14,9 s, de 46 à
+63 %) ; pointe à 3 cm près d'un bout vue (85-93 %), mais l'alerte
+clignotait (5 retours brefs à `clear` en 3 s). Une alerte de 0,17 s à
+16-21 % reste inexpliquée (sans doute le joueur qui arrivait vers la
+ligne). Laser légèrement défocalisé, recalibré : 1 minute sans personne
+sans alerte ; pointe à 3 cm au milieu vue (6,7 s, de 47 à 58 %) ; pointe à
+3 cm près du même bout vue en une seule alerte de 5,9 s (82-88 % : peut-être
+moins près du bout que la première fois). Une seule paire de chaussures,
+un essai par geste.
+
+Stabilité sans personne (3,5 minutes chacun, mesure toutes les 30 s, pic
+au-dessus du sol, un point sur quatre) :
+
+| | Point seul : pire baisse | pire écart max/min | Moyenne sur 5 cm : pire baisse | pire écart |
+|---|---|---|---|---|
+| Laser net (gain 2×, quelques points saturés) | 0,20 | 4,96 | 0,43 | 2,35 |
+| Laser légèrement défocalisé (gain 1×) | 0,50 | 2,11 | 0,80 | 1,28 |
+
 **Limites :**
 
 - Pas de parallaxe, pas de décalage visible (§ 2) : seuls l'ombre et le
@@ -277,8 +300,9 @@ visible, et un pied posé 3 s sur la ligne n'avait donné qu'une alerte de
   5 en quelques minutes. Moyennes sur 3 minutes en 1920 × 1080 (un point
   sur quatre seulement) : pire baisse 0,43 de la valeur de départ sur 5 cm,
   0,57 sur 10 cm, 0,99 sur 20 cm. La moyenne `smooth` et le suivi `adapt`
-  sont là pour ça ; leur efficacité sur une longue durée reste à vérifier
-  (essai de plusieurs minutes sans personne, avec le seuil `brighter`).
+  sont là pour ça, et un laser légèrement défocalisé réduit nettement les
+  pires variations. Essai le plus long sans personne : 11,7 minutes, sans
+  alerte ; plusieurs heures de jeu avec des joueurs autour restent à voir.
 - Lumière ambiante très changeante dans le rouge (soleil direct sur la
   ligne) : `adapt` absorbe les variations lentes, pas un flash ; d'où le
   filtre passe-bande.
